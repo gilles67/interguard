@@ -5,8 +5,8 @@ per peer on a single UDP port**. No AllowedIPs filtering, VRF-ready, built for B
 dynamic routing.
 
 > Status: early development, not ready for production. A hub with one interface per peer
-> runs and is tested against standard wireguard-go peers; carrier handling and `igctl` are
-> still missing. See [docs/design.md](docs/design.md).
+> runs, with carrier following the tunnel state, and is tested against standard wireguard-go
+> peers; `igctl` is still missing. See [docs/design.md](docs/design.md).
 
 ## Why
 

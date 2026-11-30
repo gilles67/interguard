@@ -195,6 +195,29 @@ Peer level (after a `public_key=` line):
 
 `get=1` output stays compatible with `wg show`; the new keys are appended.
 
+Implemented so far: `get=1` adds, after the standard keys of each peer that has its own
+interface (`wg` ignores them):
+
+| Key | Value |
+| --- | --- |
+| `interface_name` | Full interface name, e.g. `w1-paris`. |
+| `carrier` | `up` or `down`. |
+| `carrier_reason` | Why, e.g. `handshake completed`, `nothing received for 1m20s`. |
+
+The `set=1` keys above are not implemented yet.
+
+## Status
+
+`interguard status [HUB-NAME...]` shows each peer of a running hub (all hubs without
+arguments), read from the UAPI socket:
+
+```
+hub wan1: public key nBqa9pQZoo82OOXB8+0ZayeIEdcrgbJ1StyINQrVNT8=, port 51820
+  INTERFACE  STATE                              LAST HANDSHAKE  RECEIVED  SENT     ENDPOINT             PEER
+  w1-lyon    down (nothing received for 1m20s)  never           0 B       0 B      198.51.100.20:51820  vpLXa2CL…
+  w1-paris   up                                 12s ago         1.2 MiB   3.5 KiB  203.0.113.10:51820   q/fHJtlD…
+```
+
 ## Remote side
 
 The remote peer runs standard WireGuard. Give each InterGuard hub key a dedicated

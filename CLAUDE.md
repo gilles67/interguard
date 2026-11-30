@@ -51,7 +51,12 @@ Landed so far:
   each interface).
 - `main.go`: `interguard [-f] HUB-NAME` runs the hub from `/etc/interguard/HUB-NAME.conf`.
 
-Not done yet: carrier handling, UAPI extension keys, `igctl`.
+- `device/peer_carrier.go`: carrier of each peer TUN (`TUNSETCARRIER`, `tun/carrier_linux.go`)
+  follows the session and `DeadTimeout`; changes are logged as `INFO:` lines. UAPI get adds
+  `interface_name`, `carrier`, `carrier_reason`.
+- `interguard status [HUB-NAME...]` (`status.go`): per-peer state from the UAPI socket.
+
+Not done yet: UAPI set extension keys, `igctl`.
 
 To pull upstream fixes: `git fetch upstream && git merge upstream/master`, then rewrite any
 new `golang.zx2c4.com/wireguard` imports to the InterGuard module path.
@@ -130,7 +135,7 @@ Tests that need root (real interfaces). As a normal user they run in a user name
 nothing on the host changes:
 
 ```sh
-unshare -Urn go test -tags integration ./hub   # netlink: MTU, VRF, addresses, removal
+unshare -Urn go test -tags integration ./hub ./tun   # netlink, TUNSETCARRIER
 tests/hub-netns.sh                             # hub + 2 wireguard-go peers in netns
 ```
 

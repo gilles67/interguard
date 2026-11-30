@@ -122,7 +122,8 @@ uplink fails.
    peers without their own TUN keep the upstream behaviour).
 3. Per-peer UAPI keys, `prefix`, and a daemon without a global TUN. **Daemon done**
    (`hub/`, `main.go`); UAPI keys to do.
-4. Carrier handling tied to handshake state.
+4. Carrier handling tied to handshake state. **Done** (`device/peer_carrier.go`,
+   `tun/carrier_linux.go`, `DeadTimeout`, `interguard status`).
 5. Netlink: addresses, MTU, overlay VRF. **Done** (`hub/netlink_linux.go`).
 6. `igctl` / config file with `[Hub]`. **Config file done** (`config/`); `igctl` to do.
 7. Linux integration test: namespaces, two hubs in two WAN VRFs, two remote peers,
