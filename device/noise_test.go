@@ -10,8 +10,8 @@ import (
 	"encoding/binary"
 	"testing"
 
-	"golang.zx2c4.com/wireguard/conn"
-	"golang.zx2c4.com/wireguard/tun/tuntest"
+	"github.com/gilles67/interguard/conn"
+	"github.com/gilles67/interguard/tun/tuntest"
 )
 
 func TestCurveWrappers(t *testing.T) {

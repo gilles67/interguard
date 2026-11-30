@@ -12,7 +12,7 @@ import (
 	"net/netip"
 	"os"
 
-	"golang.zx2c4.com/wireguard/conn"
+	"github.com/gilles67/interguard/conn"
 )
 
 type ChannelBind struct {

@@ -1,4 +1,4 @@
-module golang.zx2c4.com/wireguard
+module github.com/gilles67/interguard
 
 go 1.23.1
 

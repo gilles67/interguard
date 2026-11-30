@@ -7,7 +7,7 @@
 
 package device
 
-import "golang.zx2c4.com/wireguard/conn"
+import "github.com/gilles67/interguard/conn"
 
 const (
 	QueueStagedSize            = conn.IdealBatchSize
