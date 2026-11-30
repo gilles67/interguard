@@ -33,8 +33,14 @@ device, send or receive paths.
 
 ## Repository status
 
-Early stage. The upstream wireguard-go source has not been imported yet; the plan is in
-`docs/design.md` ("Implementation plan"). Keep this file up to date as packages land.
+Early stage. Upstream wireguard-go has been imported with its full history (remote
+`upstream`, https://git.zx2c4.com/wireguard-go, merged at `b3bc704`), the Go module renamed
+to `github.com/gilles67/interguard` and the binary to `interguard`. No InterGuard-specific
+change has landed yet; the plan is in `docs/design.md` ("Implementation plan"). Keep this
+file up to date as packages land.
+
+To pull upstream fixes: `git fetch upstream && git merge upstream/master`, then rewrite any
+new `golang.zx2c4.com/wireguard` imports to the InterGuard module path.
 
 ## Licensing and naming (important)
 
@@ -99,16 +105,18 @@ What InterGuard changes:
 
 ## Commands
 
-Not available yet (no Go code imported). Expected once the fork lands:
-
 ```sh
 make                 # build ./interguard
 go test ./...        # unit tests
 go vet ./...
-sudo go test -tags integration ./tests/...   # namespace/VRF/BGP tests (root)
 ```
 
-Note: the dev machine `app0` does not have Go installed at the time of writing.
+Planned: `sudo go test -tags integration ./tests/...` for namespace/VRF/BGP tests (root).
+
+Known upstream `go vet` warning (copylocks in `device/pools_test.go`), not ours.
+
+Note: on the dev machine `app0`, Go is installed in `~/.local/go` (PATH set in
+`~/.profile`).
 
 ## Docs map
 
