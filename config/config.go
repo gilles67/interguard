@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"time"
 
 	"golang.org/x/crypto/curve25519"
 )
@@ -33,10 +34,24 @@ const (
 	MinIPv6MTU = 1280
 )
 
+// DefaultDeadTimeout is the dead timeout of a peer with the given
+// PersistentKeepalive: three missed keepalives plus 5 s, or off without
+// keepalives, since an idle but healthy tunnel then receives nothing.
+func DefaultDeadTimeout(persistentKeepalive uint16) time.Duration {
+	if persistentKeepalive == 0 {
+		return 0
+	}
+	return time.Duration(3*int(persistentKeepalive)+5) * time.Second
+}
+
 // Config is a parsed and validated hub configuration.
 type Config struct {
 	Hub   Hub
 	Peers []Peer
+
+	// Warnings are problems that do not prevent the hub from running, in
+	// file order.
+	Warnings []Problem
 }
 
 // Hub is the [Hub] section: the UDP side shared by all peers.
@@ -55,6 +70,10 @@ type Peer struct {
 	PresharedKey        SecretKey // zero: none
 	Endpoint            string    // "host:port", not resolved; empty: none
 	PersistentKeepalive uint16    // seconds, 0: off
+
+	// DeadTimeout is how long the peer may stay silent before the carrier
+	// of its interface goes down. 0: off, only the session state counts.
+	DeadTimeout time.Duration
 
 	Interface string         // name as written, without the hub prefix
 	Name      string         // full interface name: hub Prefix + Interface

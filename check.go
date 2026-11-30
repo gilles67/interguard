@@ -28,9 +28,21 @@ func runCheck(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
+	printWarnings(stderr, args[0], cfg)
 	fmt.Fprintf(stdout, "%s: OK\n\n", args[0])
 	printSummary(stdout, cfg)
 	return 0
+}
+
+// printWarnings prints the config warnings as file:line: warning: message.
+func printWarnings(w io.Writer, file string, cfg *config.Config) {
+	for _, p := range cfg.Warnings {
+		if p.Line > 0 {
+			fmt.Fprintf(w, "%s:%d: warning: %s\n", file, p.Line, p.Msg)
+		} else {
+			fmt.Fprintf(w, "%s: warning: %s\n", file, p.Msg)
+		}
+	}
 }
 
 // printSummary describes the hub and the interfaces it would create.
@@ -73,6 +85,11 @@ func printSummary(w io.Writer, cfg *config.Config) {
 			row("keepalive", "off")
 		} else {
 			row("keepalive", "every %d s", p.PersistentKeepalive)
+		}
+		if p.DeadTimeout == 0 {
+			row("dead timeout", "off (down only when the session expires)")
+		} else {
+			row("dead timeout", "%v", p.DeadTimeout)
 		}
 		row("preshared key", "%s", yesNo(!p.PresharedKey.IsZero()))
 		if len(p.Addresses) == 0 {

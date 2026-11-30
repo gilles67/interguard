@@ -126,12 +126,35 @@ At least one per file.
 | `PublicKey` | Required. Remote public key. Must be unique within a hub, and differ from the hub's own key. |
 | `PresharedKey` | Optional, as in WireGuard (`wg genpsk`). |
 | `Endpoint` | Optional remote `host:port` (`[addr]:port` for IPv6). Roaming works as in WireGuard. |
-| `PersistentKeepalive` | Optional, in seconds, or `off` (default). Recommended for fast carrier detection. |
+| `PersistentKeepalive` | Optional, in seconds, or `off` (default). Recommended for fast carrier detection, see below. |
+| `DeadTimeout` | Optional, in seconds, or `off`. How long the peer may stay silent before its interface loses carrier. Must be longer than `PersistentKeepalive`. Default: `PersistentKeepalive` × 3 + 5 s, or `off` without `PersistentKeepalive`. |
 | `Interface` | Required. Interface name, appended to the hub `Prefix` (`w1-` + `paris` = `w1-paris`). |
 | `Address` | Addresses assigned to that interface, with prefix length (`169.254.10.1/30`), comma separated. |
 | `MTU` | Interface MTU, 68 to 65535, at least 1280 if the interface has IPv6 addresses. Default: 1420. |
 | `VRF` | Optional overlay VRF to enslave the interface to (where BGP runs). The VRF must exist. |
 | `AllowedIPs` | Optional per-peer source filter, comma separated networks. When set, packets from this peer are accepted only if their source address is in one of them. When absent (default), any source is accepted. |
+
+### Carrier and liveness
+
+Each peer interface has carrier only while its tunnel works, so the kernel reports
+`NO-CARRIER`, connected routes are withdrawn and routing daemons (BGP, OSPF, BFD) react:
+
+- carrier is **down** when the interface is created;
+- it goes **up** as soon as a handshake with the peer completes, or when packets arrive again
+  on a still valid session;
+- it goes **down** when no valid session is left (keys older than 180 s, as in WireGuard),
+  when nothing was received from the peer for `DeadTimeout`, or when the hub stops.
+
+Every change is logged with the interface name and the reason, for example
+`w1-paris: carrier down (nothing received for 1m20s)`. The state is checked every second.
+
+Only packets *from* the peer prove that it is alive: WireGuard keepalives get no answer.
+So the **remote** side must send keepalives: set `PersistentKeepalive` on both sides, to the
+same value. The default `DeadTimeout` assumes the remote uses the hub's
+`PersistentKeepalive`. Without `PersistentKeepalive`, `interguard check` warns: a dead peer
+is then only noticed when its session expires, up to 3 minutes later.
+
+Carrier needs Linux 5.0 or later (`TUNSETCARRIER`).
 
 ### Validation
 
@@ -145,6 +168,8 @@ Rules besides those in the tables above:
 - The full interface name (`Prefix` + `Interface`) must fit the Linux limit of 15
   characters and be unique within the hub. `Prefix`, `Interface` and `VRF` may not contain
   `/`, `:`, spaces or control characters, and `.` / `..` are reserved (Linux rules).
+- `DeadTimeout` must be longer than `PersistentKeepalive`. A missing `PersistentKeepalive`
+  is a warning, not an error: `check` prints it and exits with 0.
 - An address may appear only once per interface. The same address on different interfaces
   is fine (e.g. `fe80::1/64` on every peer interface).
 

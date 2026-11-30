@@ -28,6 +28,7 @@ func TestCheckExample(t *testing.T) {
 		"\nw1-paris\n",
 		"address        169.254.10.1/30, fe80::1/64",
 		"\nw1-lyon\n",
+		"dead timeout   1m20s",
 		"source filter  169.254.11.2/32, fe80::/64, 10.20.0.0/16",
 	} {
 		if !strings.Contains(out, want) {
@@ -50,6 +51,25 @@ func TestCheckInvalid(t *testing.T) {
 	}
 	if stdout.Len() != 0 || !strings.Contains(stderr.String(), path+":2: PrivateKey") {
 		t.Errorf("stdout:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
+	}
+}
+
+func TestCheckWarnings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nokeepalive.conf")
+	conf := "[Hub]\nPrivateKey = rjjnSCfLT/Gz6k1y+hfF1uPCh4PP66c/wcEmsYl8/P8=\n" +
+		"[Peer]\nPublicKey = q/fHJtlDQ446VMIOXW1kulWKkJ3Q4ulH05MhdL1Bgvs=\nInterface = paris\n"
+	if err := os.WriteFile(path, []byte(conf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := runCheck([]string{path}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit code %d, want 0 (warnings are not errors):\n%s", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), path+":3: warning: PersistentKeepalive is not set") {
+		t.Errorf("stderr:\n%s", stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "dead timeout   off") {
+		t.Errorf("stdout:\n%s", stdout.String())
 	}
 }
 

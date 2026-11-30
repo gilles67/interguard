@@ -11,13 +11,14 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Valid keys of each section, in documentation order.
 var (
 	hubKeys  = []string{"PrivateKey", "ListenPort", "Prefix", "FwMark"}
 	peerKeys = []string{"PublicKey", "PresharedKey", "Endpoint", "PersistentKeepalive",
-		"Interface", "Address", "MTU", "VRF", "AllowedIPs"}
+		"DeadTimeout", "Interface", "Address", "MTU", "VRF", "AllowedIPs"}
 
 	// Keys that may appear on several lines; their values add up.
 	listKeys = map[string]bool{"Address": true, "AllowedIPs": true}
@@ -187,6 +188,7 @@ func buildPeer(s section, prefix string, e *Error) Peer {
 		}
 		p.PersistentKeepalive = uint16(secs)
 	}
+	buildDeadTimeout(&p, keys, e)
 
 	if en, ok := one(keys, "Interface"); ok {
 		p.Interface = en.value
@@ -228,6 +230,35 @@ func buildPeer(s section, prefix string, e *Error) Peer {
 		}
 	}
 	return p
+}
+
+// buildDeadTimeout sets the peer's DeadTimeout, and warns when liveness
+// detection cannot work well.
+func buildDeadTimeout(p *Peer, keys map[string][]entry, e *Error) {
+	pk := p.PersistentKeepalive
+	p.DeadTimeout = DefaultDeadTimeout(pk)
+	en, set := one(keys, "DeadTimeout")
+	if set {
+		if strings.EqualFold(en.value, "off") {
+			p.DeadTimeout = 0
+		} else if secs, err := strconv.ParseUint(en.value, 10, 16); err != nil || secs == 0 {
+			e.add(en.line, "DeadTimeout %q: expected off, or a number of seconds from 1 to 65535", en.value)
+		} else if pk > 0 && secs <= uint64(pk) {
+			e.add(en.line, "DeadTimeout %d must be longer than PersistentKeepalive %d, or the interface goes down between two keepalives (default: %v)",
+				secs, pk, DefaultDeadTimeout(pk))
+		} else {
+			p.DeadTimeout = time.Duration(secs) * time.Second
+		}
+	}
+
+	switch {
+	case pk > 0:
+	case set && p.DeadTimeout > 0:
+		e.warn(en.line, "DeadTimeout without PersistentKeepalive: the remote peer must send keepalives more often than every %v, or the interface goes down whenever the tunnel is idle",
+			p.DeadTimeout)
+	default:
+		e.warn(p.Line, "PersistentKeepalive is not set: a dead peer is only noticed when its session expires, up to 3 minutes later. Set PersistentKeepalive here and on the remote peer for fast detection")
+	}
 }
 
 // checkUnique reports public keys and interface names used twice, and peers

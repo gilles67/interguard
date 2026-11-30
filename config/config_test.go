@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Test keys. hubPub is `echo $hubPriv | wg pubkey`.
@@ -278,5 +279,68 @@ func TestProblemsSortedByLine(t *testing.T) {
 	// [Hub] has no PrivateKey (1), Address (2), duplicate key (6).
 	if fmt.Sprint(lines) != "[1 2 6]" {
 		t.Errorf("problem lines = %v, want [1 2 6]:\n%v", lines, err)
+	}
+}
+
+func TestDeadTimeout(t *testing.T) {
+	const peer = "[Peer]\nPublicKey = " + peer1 + "\nInterface = paris\n" // lines 5-7
+	tests := []struct {
+		name     string
+		extra    string // added to the peer section, from line 8
+		want     time.Duration
+		warnings []string // as "line: message part"
+	}{
+		{"default with keepalive", "PersistentKeepalive = 25\n", 80 * time.Second, nil},
+		{"explicit", "PersistentKeepalive = 10\nDeadTimeout = 15\n", 15 * time.Second, nil},
+		{"off", "PersistentKeepalive = 10\nDeadTimeout = off\n", 0, nil},
+		{"no keepalive", "", 0, []string{"5: PersistentKeepalive is not set"}},
+		{"keepalive off", "PersistentKeepalive = off\n", 0, []string{"5: PersistentKeepalive is not set"}},
+		{"explicit without keepalive", "DeadTimeout = 30\n", 30 * time.Second,
+			[]string{"8: DeadTimeout without PersistentKeepalive: the remote peer must send keepalives more often than every 30s"}},
+		{"off without keepalive", "DeadTimeout = off\n", 0, []string{"5: PersistentKeepalive is not set"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := mustParse(t, hub+peer+tt.extra)
+			if got := cfg.Peers[0].DeadTimeout; got != tt.want {
+				t.Errorf("DeadTimeout = %v, want %v", got, tt.want)
+			}
+			if len(cfg.Warnings) != len(tt.warnings) {
+				t.Fatalf("warnings = %+v, want %q", cfg.Warnings, tt.warnings)
+			}
+			for i, w := range tt.warnings {
+				line, msg, _ := strings.Cut(w, ": ")
+				got := cfg.Warnings[i]
+				if fmt.Sprint(got.Line) != line || !strings.Contains(got.Msg, msg) {
+					t.Errorf("warning %d = %d: %s, want %s", i, got.Line, got.Msg, w)
+				}
+			}
+		})
+	}
+}
+
+func TestDeadTimeoutInvalid(t *testing.T) {
+	const peer = "[Peer]\nPublicKey = " + peer1 + "\nInterface = paris\n"
+	for extra, want := range map[string]string{
+		"DeadTimeout = 0\n":                               `DeadTimeout "0": expected off, or a number of seconds from 1 to 65535`,
+		"DeadTimeout = 10s\n":                             `DeadTimeout "10s"`,
+		"PersistentKeepalive = 25\nDeadTimeout = 25\n":    "DeadTimeout 25 must be longer than PersistentKeepalive 25",
+		"PersistentKeepalive = 25\nDeadTimeout = 20\n":    "(default: 1m20s)",
+		"PersistentKeepalive = 25\nDeadTimeout = 70000\n": `DeadTimeout "70000"`,
+	} {
+		_, err := parse(t, hub+peer+extra)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: error = %v, want %q", extra, err, want)
+		}
+	}
+}
+
+func TestExampleHasNoWarnings(t *testing.T) {
+	cfg, err := Load("../examples/wan1.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Warnings) > 0 {
+		t.Errorf("examples/wan1.conf has warnings: %+v", cfg.Warnings)
 	}
 }

@@ -27,6 +27,8 @@ type Problem struct {
 type Error struct {
 	File     string
 	Problems []Problem
+
+	warnings []Problem // moved to Config.Warnings when the config is valid
 }
 
 func (e *Error) Error() string {
@@ -46,6 +48,18 @@ func (e *Error) Error() string {
 
 func (e *Error) add(line int, format string, args ...any) {
 	e.Problems = append(e.Problems, Problem{Line: line, Msg: fmt.Sprintf(format, args...)})
+}
+
+// warn records a problem that does not make the config invalid.
+func (e *Error) warn(line int, format string, args ...any) {
+	e.warnings = append(e.warnings, Problem{Line: line, Msg: fmt.Sprintf(format, args...)})
+}
+
+func sortProblems(p []Problem) {
+	// File order; problems without a line come last.
+	slices.SortStableFunc(p, func(a, b Problem) int {
+		return cmp.Compare(sortLine(a.Line), sortLine(b.Line))
+	})
 }
 
 // entry is one "Key = Value" line.
@@ -82,12 +96,11 @@ func Parse(r io.Reader, name string) (*Config, error) {
 	}
 	cfg := build(sections, e)
 	if len(e.Problems) > 0 {
-		// Report in file order; problems without a line come last.
-		slices.SortStableFunc(e.Problems, func(a, b Problem) int {
-			return cmp.Compare(sortLine(a.Line), sortLine(b.Line))
-		})
+		sortProblems(e.Problems)
 		return nil, e
 	}
+	sortProblems(e.warnings)
+	cfg.Warnings = e.warnings
 	return cfg, nil
 }
 
