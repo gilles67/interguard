@@ -147,7 +147,7 @@ func (peer *Peer) carrierWanted(now, lastRx time.Time, newHandshake bool) (bool,
 	kp := peer.keypairs.current
 	peer.keypairs.RUnlock()
 	if kp == nil {
-		return false, "no session"
+		return false, "waiting for a handshake"
 	}
 	if now.Sub(kp.created) >= RejectAfterTime || kp.sendNonce.Load() >= RejectAfterMessages {
 		return false, "session expired"
