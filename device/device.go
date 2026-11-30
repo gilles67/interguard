@@ -281,6 +281,9 @@ func (device *Device) SetPrivateKey(sk NoisePrivateKey) error {
 	return nil
 }
 
+// NewDevice creates a device. tunDevice may be nil (InterGuard hub mode): the
+// device then has no device-level TUN and only peers with their own TUN (see
+// Peer.AttachTUN) carry traffic.
 func NewDevice(tunDevice tun.Device, bind conn.Bind, logger *Logger) *Device {
 	device := new(Device)
 	device.state.state.Store(uint32(deviceStateDown))
@@ -288,10 +291,14 @@ func NewDevice(tunDevice tun.Device, bind conn.Bind, logger *Logger) *Device {
 	device.log = logger
 	device.net.bind = bind
 	device.tun.device = tunDevice
-	mtu, err := device.tun.device.MTU()
-	if err != nil {
-		device.log.Errorf("Trouble determining MTU, assuming default: %v", err)
-		mtu = DefaultMTU
+	mtu := DefaultMTU
+	if tunDevice != nil { // InterGuard: a hub has no device-level TUN
+		var err error
+		mtu, err = device.tun.device.MTU()
+		if err != nil {
+			device.log.Errorf("Trouble determining MTU, assuming default: %v", err)
+			mtu = DefaultMTU
+		}
 	}
 	device.tun.mtu.Store(int32(mtu))
 	device.peers.keyMap = make(map[NoisePublicKey]*Peer)
@@ -317,10 +324,12 @@ func NewDevice(tunDevice tun.Device, bind conn.Bind, logger *Logger) *Device {
 		go device.RoutineHandshake(i + 1)
 	}
 
-	device.state.stopping.Add(1)      // RoutineReadFromTUN
-	device.queue.encryption.wg.Add(1) // RoutineReadFromTUN
-	go device.RoutineReadFromTUN()
-	go device.RoutineTUNEventReader()
+	if tunDevice != nil {
+		device.state.stopping.Add(1)      // RoutineReadFromTUN
+		device.queue.encryption.wg.Add(1) // RoutineReadFromTUN
+		go device.RoutineReadFromTUN()
+		go device.RoutineTUNEventReader()
+	}
 
 	return device
 }
@@ -331,6 +340,9 @@ func NewDevice(tunDevice tun.Device, bind conn.Bind, logger *Logger) *Device {
 // the lifetime of the device.
 func (device *Device) BatchSize() int {
 	size := device.net.bind.BatchSize()
+	if device.tun.device == nil {
+		return size
+	}
 	dSize := device.tun.device.BatchSize()
 	if size < dSize {
 		size = dSize
@@ -378,7 +390,9 @@ func (device *Device) Close() {
 	device.state.state.Store(uint32(deviceStateClosed))
 	device.log.Verbosef("Device closing")
 
-	device.tun.device.Close()
+	if device.tun.device != nil {
+		device.tun.device.Close()
+	}
 	device.downLocked()
 
 	// Remove peers before closing queues,
