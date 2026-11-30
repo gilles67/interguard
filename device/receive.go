@@ -440,6 +440,7 @@ func (peer *Peer) RoutineSequentialReceiver(maxBatchSize int) {
 		if elemsContainer == nil {
 			return
 		}
+		ownTUN := peer.tunDevice() // InterGuard: nil if the peer uses the device TUN
 		elemsContainer.Lock()
 		validTailPacket := -1
 		dataPacketReceived := false
@@ -480,7 +481,7 @@ func (peer *Peer) RoutineSequentialReceiver(maxBatchSize int) {
 				}
 				elem.packet = elem.packet[:length]
 				src := elem.packet[IPv4offsetSrc : IPv4offsetSrc+net.IPv4len]
-				if device.allowedips.Lookup(src) != peer {
+				if !peer.allowedSource(src, ownTUN != nil) {
 					device.log.Verbosef("IPv4 packet with disallowed source address from %v", peer)
 					continue
 				}
@@ -497,7 +498,7 @@ func (peer *Peer) RoutineSequentialReceiver(maxBatchSize int) {
 				}
 				elem.packet = elem.packet[:length]
 				src := elem.packet[IPv6offsetSrc : IPv6offsetSrc+net.IPv6len]
-				if device.allowedips.Lookup(src) != peer {
+				if !peer.allowedSource(src, ownTUN != nil) {
 					device.log.Verbosef("IPv6 packet with disallowed source address from %v", peer)
 					continue
 				}
@@ -520,8 +521,12 @@ func (peer *Peer) RoutineSequentialReceiver(maxBatchSize int) {
 		if dataPacketReceived {
 			peer.timersDataReceived()
 		}
-		if len(bufs) > 0 && device.tun.device != nil {
-			_, err := device.tun.device.Write(bufs, MessageTransportOffsetContent)
+		dst := ownTUN
+		if dst == nil {
+			dst = device.tun.device
+		}
+		if len(bufs) > 0 && dst != nil {
+			_, err := dst.Write(bufs, MessageTransportOffsetContent)
 			if err != nil && !device.isClosed() {
 				device.log.Errorf("Failed to write packets to TUN device: %v", err)
 			}

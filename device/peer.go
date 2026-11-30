@@ -56,6 +56,8 @@ type Peer struct {
 	cookieGenerator             CookieGenerator
 	trieEntries                 list.List
 	persistentKeepaliveInterval atomic.Uint32
+
+	iface peerTUN // InterGuard: the peer's own TUN, see peer_tun.go
 }
 
 func (device *Device) NewPeer(pk NoisePublicKey) (*Peer, error) {

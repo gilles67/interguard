@@ -130,6 +130,7 @@ func removePeerLocked(device *Device, peer *Peer, key NoisePublicKey) {
 	// stop routing and processing of packets
 	device.allowedips.RemoveByPeer(peer)
 	peer.Stop()
+	peer.closeTUN() // InterGuard: deletes the peer's own interface
 
 	// remove from peer map
 	delete(device.peers.keyMap, key)
