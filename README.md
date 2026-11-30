@@ -4,7 +4,9 @@ A fork of [wireguard-go](https://git.zx2c4.com/wireguard-go) with **one network 
 per peer on a single UDP port**. No AllowedIPs filtering, VRF-ready, built for BGP and
 dynamic routing.
 
-> Status: early design stage. Nothing is usable yet. See [docs/design.md](docs/design.md).
+> Status: early development, not ready for production. A hub with one interface per peer
+> runs and is tested against standard wireguard-go peers; carrier handling and `igctl` are
+> still missing. See [docs/design.md](docs/design.md).
 
 ## Why
 

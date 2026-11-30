@@ -41,9 +41,17 @@ to `github.com/gilles67/interguard` and the binary to `interguard`. The plan is 
 Landed so far:
 
 - `config/`: parser and validator for the `[Hub]` / `[Peer]` file
-  (`docs/configuration.md`). Not used by the daemon yet.
+  (`docs/configuration.md`).
 - `interguard check <file>` (`check.go`): validates a config file and prints the interfaces
   it would create. Example file: `examples/wan1.conf`.
+- `device/peer_tun.go`: one TUN per peer (`Peer.AttachTUN`, `Peer.SetSourceFilter`),
+  hooked into `send.go` / `receive.go` / `removePeerLocked` with a few lines each. A
+  device may have no device-level TUN (`NewDevice(nil, ...)`).
+- `hub/`: starts a hub from a `config.Config` (UAPI for keys and peers, TUN + netlink for
+  each interface).
+- `main.go`: `interguard [-f] HUB-NAME` runs the hub from `/etc/interguard/HUB-NAME.conf`.
+
+Not done yet: carrier handling, UAPI extension keys, `igctl`.
 
 To pull upstream fixes: `git fetch upstream && git merge upstream/master`, then rewrite any
 new `golang.zx2c4.com/wireguard` imports to the InterGuard module path.
@@ -118,7 +126,15 @@ go vet ./...
 ./interguard check examples/wan1.conf
 ```
 
-Planned: `sudo go test -tags integration ./tests/...` for namespace/VRF/BGP tests (root).
+Tests that need root (real interfaces). As a normal user they run in a user namespace, so
+nothing on the host changes:
+
+```sh
+unshare -Urn go test -tags integration ./hub   # netlink: MTU, VRF, addresses, removal
+tests/hub-netns.sh                             # hub + 2 wireguard-go peers in netns
+```
+
+`go test -race` needs cgo and a C compiler (not installed on `app0`).
 
 Known upstream `go vet` warning (copylocks in `device/pools_test.go`), not ours.
 

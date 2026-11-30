@@ -1,8 +1,8 @@
 # Configuration (draft)
 
-Status: draft. The config file parser and `interguard check` are implemented (package
-`config`); the daemon does not read the file yet, and the UAPI keys are not implemented.
-Key names may still change.
+Status: draft. The config file and `interguard check` are implemented, and the daemon
+reads the file. The UAPI extension keys below are not implemented yet. Key names may still
+change.
 
 ## Concepts
 
@@ -84,6 +84,16 @@ ip vrf exec vrf-wan2 interguard wan2
 
 The UDP socket then lives in that VRF, so both hubs can use the same `ListenPort`.
 The underlay VRF is not a config key: it is chosen at launch time.
+
+`interguard HUB-NAME` reads `/etc/interguard/HUB-NAME.conf` (set `INTERGUARD_CONFIG_DIR`
+to use another directory), creates one interface per peer, sets its MTU, VRF and addresses,
+and brings it up. The UAPI socket is named `HUB-NAME`, so `wg show wan1` lists the hub's
+peers, endpoints and handshakes. Stopping the daemon (SIGTERM) deletes its interfaces; so
+does removing a peer with `wg set wan1 peer KEY remove`. Use `-f` to stay in the foreground
+(for systemd).
+
+Linux also gives each interface a random IPv6 link-local address of its own, next to the
+`Address` ones.
 
 A complete example is in [`examples/wan1.conf`](../examples/wan1.conf).
 

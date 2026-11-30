@@ -116,15 +116,19 @@ uplink fails.
 
 ## Implementation plan
 
-1. Fork wireguard-go (MIT), new Go module.
+1. Fork wireguard-go (MIT), new Go module. **Done.**
 2. TUN per peer and removal of the AllowedIPs lookup on send and receive; adapt unit tests
-   (`device_test.go` uses `tuntest`).
-3. Per-peer UAPI keys, `prefix`, and a daemon without a global TUN.
+   (`device_test.go` uses `tuntest`). **Done** (`device/peer_tun.go`, `Peer.AttachTUN`;
+   peers without their own TUN keep the upstream behaviour).
+3. Per-peer UAPI keys, `prefix`, and a daemon without a global TUN. **Daemon done**
+   (`hub/`, `main.go`); UAPI keys to do.
 4. Carrier handling tied to handshake state.
-5. Netlink: addresses, MTU, overlay VRF.
-6. `igctl` / config file with `[Hub]`.
+5. Netlink: addresses, MTU, overlay VRF. **Done** (`hub/netlink_linux.go`).
+6. `igctl` / config file with `[Hub]`. **Config file done** (`config/`); `igctl` to do.
 7. Linux integration test: namespaces, two hubs in two WAN VRFs, two remote peers,
-   FRR running BGP on each interface, failover when one WAN goes down.
+   FRR running BGP on each interface, failover when one WAN goes down. **First part
+   done**: `tests/hub-netns.sh` (one hub, two wireguard-go peers, ping, VRF, source
+   filter, peer removal).
 
 ## Caveats
 
@@ -140,8 +144,11 @@ uplink fails.
 ## Open questions
 
 1. Config: daemon-read config file + `igctl`, or raw UAPI only with `ip` hooks?
+   Decided: the daemon reads the config file and does the netlink setup itself.
 2. Should the daemon create missing VRFs, or only attach interfaces to them?
-3. Per-peer optional source filter in v1?
+   Current behaviour: only attach; a missing VRF is a startup error.
+3. Per-peer optional source filter in v1? Implemented: `AllowedIPs` in `[Peer]`, kept in a
+   per-peer trie.
 4. One process per hub is assumed (one systemd unit per WAN, each wrapped in
    `ip vrf exec`). Several hubs in one process would need per-socket VRF binding
    and is out of scope for v1.
