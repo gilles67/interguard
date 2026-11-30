@@ -1,0 +1,128 @@
+/* SPDX-License-Identifier: MIT
+ *
+ * Copyright (C) 2026 gilles67.
+ */
+
+// Package config reads and validates InterGuard hub configuration files.
+//
+// The format is wg-quick-like INI, with one [Hub] section and one [Peer]
+// section per peer. It is described in docs/configuration.md.
+package config
+
+import (
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net/netip"
+
+	"golang.org/x/crypto/curve25519"
+)
+
+const (
+	// DefaultMTU is the peer interface MTU when MTU is not set.
+	DefaultMTU = 1420
+
+	// MaxInterfaceNameLen is the Linux interface name limit (IFNAMSIZ - 1).
+	MaxInterfaceNameLen = 15
+
+	// MinMTU and MaxMTU bound the MTU of a peer interface.
+	MinMTU = 68
+	MaxMTU = 65535
+
+	// MinIPv6MTU is the smallest MTU on which Linux enables IPv6.
+	MinIPv6MTU = 1280
+)
+
+// Config is a parsed and validated hub configuration.
+type Config struct {
+	Hub   Hub
+	Peers []Peer
+}
+
+// Hub is the [Hub] section: the UDP side shared by all peers.
+type Hub struct {
+	PrivateKey SecretKey
+	ListenPort uint16 // 0: random port
+	Prefix     string // prepended to every peer interface name
+	FwMark     uint32 // 0: off
+}
+
+// Peer is one [Peer] section: a remote peer and its own network interface.
+type Peer struct {
+	Line int // line of the [Peer] header, for messages
+
+	PublicKey           Key
+	PresharedKey        SecretKey // zero: none
+	Endpoint            string    // "host:port", not resolved; empty: none
+	PersistentKeepalive uint16    // seconds, 0: off
+
+	Interface string         // name as written, without the hub prefix
+	Name      string         // full interface name: hub Prefix + Interface
+	Addresses []netip.Prefix // addresses assigned to the interface
+	MTU       int
+	VRF       string // overlay VRF, empty: none
+
+	// AllowedIPs is the optional source filter. When empty, packets from
+	// this peer are accepted whatever their source address.
+	AllowedIPs []netip.Prefix
+}
+
+// SourceFilter reports whether the source address filter is enabled.
+func (p *Peer) SourceFilter() bool {
+	return len(p.AllowedIPs) > 0
+}
+
+// KeyLen is the length of a Curve25519 key in bytes.
+const KeyLen = 32
+
+// Key is a public key. It prints as base64.
+type Key [KeyLen]byte
+
+// SecretKey is a private or preshared key. It never prints its value, so
+// that logging a Config cannot leak it.
+type SecretKey [KeyLen]byte
+
+func decodeKey(s string) ([KeyLen]byte, error) {
+	var k [KeyLen]byte
+	b, err := base64.StdEncoding.DecodeString(s)
+	if err != nil || len(b) != KeyLen {
+		return k, errors.New("not a valid key: expected 44 characters of base64 encoding 32 bytes, as printed by `wg genkey`")
+	}
+	copy(k[:], b)
+	return k, nil
+}
+
+// ParseKey decodes a base64 public key.
+func ParseKey(s string) (Key, error) {
+	k, err := decodeKey(s)
+	return Key(k), err
+}
+
+// ParseSecretKey decodes a base64 private or preshared key.
+func ParseSecretKey(s string) (SecretKey, error) {
+	k, err := decodeKey(s)
+	return SecretKey(k), err
+}
+
+func (k Key) String() string {
+	return base64.StdEncoding.EncodeToString(k[:])
+}
+
+func (k SecretKey) String() string   { return "(hidden)" }
+func (k SecretKey) GoString() string { return "(hidden)" }
+
+// IsZero reports whether the key is all zeros (unset).
+func (k SecretKey) IsZero() bool {
+	return k == SecretKey{}
+}
+
+// PublicKey derives the public key of a private key.
+func (k SecretKey) PublicKey() (Key, error) {
+	var pub Key
+	b, err := curve25519.X25519(k[:], curve25519.Basepoint)
+	if err != nil {
+		return pub, fmt.Errorf("invalid private key: %w", err)
+	}
+	copy(pub[:], b)
+	return pub, nil
+}

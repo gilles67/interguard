@@ -1,0 +1,357 @@
+/* SPDX-License-Identifier: MIT
+ *
+ * Copyright (C) 2026 gilles67.
+ */
+
+package config
+
+import (
+	"fmt"
+	"net"
+	"net/netip"
+	"strconv"
+	"strings"
+)
+
+// Valid keys of each section, in documentation order.
+var (
+	hubKeys  = []string{"PrivateKey", "ListenPort", "Prefix", "FwMark"}
+	peerKeys = []string{"PublicKey", "PresharedKey", "Endpoint", "PersistentKeepalive",
+		"Interface", "Address", "MTU", "VRF", "AllowedIPs"}
+
+	// Keys that may appear on several lines; their values add up.
+	listKeys = map[string]bool{"Address": true, "AllowedIPs": true}
+
+	// Explanations for keys people are likely to copy from a wg-quick file.
+	perPeer     = "it belongs in each [Peer] section, since every peer has its own interface"
+	unsupported = "this wg-quick option is not supported by InterGuard"
+	hubHints    = map[string]string{
+		"address": perPeer, "mtu": perPeer,
+		"dns": unsupported, "table": unsupported, "saveconfig": unsupported,
+		"preup": unsupported, "postup": unsupported, "predown": unsupported, "postdown": unsupported,
+	}
+	peerHints = map[string]string{
+		"sourcefilter": "set AllowedIPs to enable the source filter",
+	}
+)
+
+// build turns raw sections into a Config, adding every problem found to e.
+func build(sections []section, e *Error) *Config {
+	var hubs, peers []section
+	for _, s := range sections {
+		switch s.name {
+		case "Hub":
+			hubs = append(hubs, s)
+		case "Peer":
+			peers = append(peers, s)
+		}
+		// Unnamed sections were already reported by readSections.
+	}
+
+	cfg := &Config{}
+	switch len(hubs) {
+	case 0:
+		e.add(0, "missing [Hub] section")
+	default:
+		for _, h := range hubs[1:] {
+			e.add(h.line, "second [Hub] section (the first is at line %d): a file describes exactly one hub", hubs[0].line)
+		}
+		cfg.Hub = buildHub(hubs[0], e)
+	}
+
+	if len(peers) == 0 {
+		e.add(0, "no [Peer] section: a hub needs at least one peer")
+	}
+	for _, s := range peers {
+		cfg.Peers = append(cfg.Peers, buildPeer(s, cfg.Hub.Prefix, e))
+	}
+
+	checkUnique(cfg, e)
+	return cfg
+}
+
+// collect groups a section's entries by canonical key name, reporting
+// unknown keys, empty values and keys set twice.
+func collect(s section, known []string, hints map[string]string, e *Error) map[string][]entry {
+	canon := make(map[string]string, len(known))
+	for _, k := range known {
+		canon[strings.ToLower(k)] = k
+	}
+	out := make(map[string][]entry)
+	for _, en := range s.entries {
+		lower := strings.ToLower(en.key)
+		name, ok := canon[lower]
+		if !ok {
+			if hint, ok := hints[lower]; ok {
+				e.add(en.line, "%s is not a [%s] key: %s", en.key, s.name, hint)
+			} else {
+				e.add(en.line, "unknown key %s in [%s] (valid keys: %s)", en.key, s.name, strings.Join(known, ", "))
+			}
+			continue
+		}
+		if en.value == "" {
+			e.add(en.line, "%s has no value (remove the line to leave it unset)", name)
+			continue
+		}
+		if prev := out[name]; len(prev) > 0 && !listKeys[name] {
+			e.add(en.line, "%s is set twice in this [%s] section (first at line %d)", name, s.name, prev[0].line)
+			continue
+		}
+		out[name] = append(out[name], en)
+	}
+	return out
+}
+
+func buildHub(s section, e *Error) Hub {
+	var h Hub
+	keys := collect(s, hubKeys, hubHints, e)
+
+	if en, ok := one(keys, "PrivateKey"); ok {
+		k, err := ParseSecretKey(en.value)
+		if err != nil {
+			e.add(en.line, "PrivateKey: %v", err)
+		} else if _, err := k.PublicKey(); err != nil {
+			e.add(en.line, "PrivateKey: %v", err)
+		} else {
+			h.PrivateKey = k
+		}
+	} else {
+		e.add(s.line, "[Hub] has no PrivateKey (generate one with `wg genkey`)")
+	}
+
+	if en, ok := one(keys, "ListenPort"); ok {
+		port, err := strconv.ParseUint(en.value, 10, 16)
+		if err != nil {
+			e.add(en.line, "ListenPort %q: expected a port number from 0 to 65535", en.value)
+		}
+		h.ListenPort = uint16(port)
+	}
+
+	if en, ok := one(keys, "Prefix"); ok {
+		if msg := badNameChars(en.value); msg != "" {
+			e.add(en.line, "Prefix %q: %s", en.value, msg)
+		} else if len(en.value) >= MaxInterfaceNameLen {
+			e.add(en.line, "Prefix %q is %d characters long: it leaves no room for peer names (interface names are limited to %d characters)",
+				en.value, len(en.value), MaxInterfaceNameLen)
+		} else {
+			h.Prefix = en.value
+		}
+	}
+
+	if en, ok := one(keys, "FwMark"); ok {
+		if strings.EqualFold(en.value, "off") {
+			h.FwMark = 0
+		} else if mark, err := strconv.ParseUint(en.value, 0, 32); err != nil {
+			e.add(en.line, "FwMark %q: expected off, or a number such as 51820 or 0xca6c", en.value)
+		} else {
+			h.FwMark = uint32(mark)
+		}
+	}
+	return h
+}
+
+func buildPeer(s section, prefix string, e *Error) Peer {
+	p := Peer{Line: s.line, MTU: DefaultMTU}
+	keys := collect(s, peerKeys, peerHints, e)
+
+	if en, ok := one(keys, "PublicKey"); ok {
+		k, err := ParseKey(en.value)
+		if err != nil {
+			e.add(en.line, "PublicKey: %v", err)
+		}
+		p.PublicKey = k
+	} else {
+		e.add(s.line, "[Peer] has no PublicKey")
+	}
+
+	if en, ok := one(keys, "PresharedKey"); ok {
+		k, err := ParseSecretKey(en.value)
+		if err != nil {
+			e.add(en.line, "PresharedKey: %v", err)
+		}
+		p.PresharedKey = k
+	}
+
+	if en, ok := one(keys, "Endpoint"); ok {
+		if msg := badEndpoint(en.value); msg != "" {
+			e.add(en.line, "Endpoint %q: %s", en.value, msg)
+		} else {
+			p.Endpoint = en.value
+		}
+	}
+
+	if en, ok := one(keys, "PersistentKeepalive"); ok && !strings.EqualFold(en.value, "off") {
+		secs, err := strconv.ParseUint(en.value, 10, 16)
+		if err != nil {
+			e.add(en.line, "PersistentKeepalive %q: expected off, or a number of seconds from 0 to 65535", en.value)
+		}
+		p.PersistentKeepalive = uint16(secs)
+	}
+
+	if en, ok := one(keys, "Interface"); ok {
+		p.Interface = en.value
+		p.Name = prefix + en.value
+		if msg := badNameChars(en.value); msg != "" {
+			e.add(en.line, "Interface %q: %s", en.value, msg)
+		} else if len(p.Name) > MaxInterfaceNameLen {
+			e.add(en.line, "interface name %q is %d characters long, Linux allows at most %d (Prefix %q + Interface %q)",
+				p.Name, len(p.Name), MaxInterfaceNameLen, prefix, en.value)
+		} else if p.Name == "." || p.Name == ".." {
+			e.add(en.line, "interface name %q is reserved by Linux", p.Name)
+		}
+	} else {
+		e.add(s.line, "[Peer] has no Interface: set the name of its network interface (for example Interface = paris)")
+	}
+
+	p.Addresses = parsePrefixes(keys["Address"], "Address", true, e)
+	p.AllowedIPs = parsePrefixes(keys["AllowedIPs"], "AllowedIPs", false, e)
+
+	if en, ok := one(keys, "MTU"); ok {
+		mtu, err := strconv.Atoi(en.value)
+		switch {
+		case err != nil || mtu < MinMTU || mtu > MaxMTU:
+			e.add(en.line, "MTU %q: expected a number from %d to %d", en.value, MinMTU, MaxMTU)
+		case mtu < MinIPv6MTU && hasIPv6(p.Addresses):
+			e.add(en.line, "MTU %d is below %d, so Linux would disable IPv6 on this interface, but it has IPv6 addresses", mtu, MinIPv6MTU)
+		default:
+			p.MTU = mtu
+		}
+	}
+
+	if en, ok := one(keys, "VRF"); ok {
+		if msg := badNameChars(en.value); msg != "" {
+			e.add(en.line, "VRF %q: %s", en.value, msg)
+		} else if len(en.value) > MaxInterfaceNameLen {
+			e.add(en.line, "VRF %q is %d characters long, Linux allows at most %d", en.value, len(en.value), MaxInterfaceNameLen)
+		} else {
+			p.VRF = en.value
+		}
+	}
+	return p
+}
+
+// checkUnique reports public keys and interface names used twice, and peers
+// using the hub's own public key.
+func checkUnique(cfg *Config, e *Error) {
+	var hubPub Key
+	hasHubPub := false
+	if !cfg.Hub.PrivateKey.IsZero() {
+		hubPub, _ = cfg.Hub.PrivateKey.PublicKey()
+		hasHubPub = true
+	}
+
+	keyLine := make(map[Key]int)
+	nameLine := make(map[string]int)
+	for _, p := range cfg.Peers {
+		if p.PublicKey != (Key{}) {
+			if hasHubPub && p.PublicKey == hubPub {
+				e.add(p.Line, "[Peer] has the hub's own public key")
+			} else if first, dup := keyLine[p.PublicKey]; dup {
+				e.add(p.Line, "PublicKey %s is already used by the [Peer] at line %d: each peer of a hub needs its own key", p.PublicKey, first)
+			} else {
+				keyLine[p.PublicKey] = p.Line
+			}
+		}
+		if p.Interface != "" {
+			if first, dup := nameLine[p.Name]; dup {
+				e.add(p.Line, "interface name %q is already used by the [Peer] at line %d", p.Name, first)
+			} else {
+				nameLine[p.Name] = p.Line
+			}
+		}
+	}
+}
+
+// one returns the single entry for a non-list key.
+func one(keys map[string][]entry, name string) (entry, bool) {
+	if v := keys[name]; len(v) > 0 {
+		return v[0], true
+	}
+	return entry{}, false
+}
+
+// parsePrefixes parses comma separated prefixes from all lines of a list key.
+// Addresses keep their host bits (169.254.10.1/30); filters are masked.
+func parsePrefixes(entries []entry, key string, isAddress bool, e *Error) []netip.Prefix {
+	var out []netip.Prefix
+	seen := make(map[netip.Addr]bool)
+	for _, en := range entries {
+		for _, item := range strings.Split(en.value, ",") {
+			item = strings.TrimSpace(item)
+			if item == "" {
+				e.add(en.line, "%s: empty item in list %q", key, en.value)
+				continue
+			}
+			pfx, err := netip.ParsePrefix(item)
+			if err != nil {
+				if isAddress {
+					e.add(en.line, "%s %q: expected an address with prefix length, such as 169.254.10.1/30 or fe80::1/64", key, item)
+				} else {
+					e.add(en.line, "%s %q: expected a network with prefix length, such as 10.0.0.0/8 or 2001:db8::/32", key, item)
+				}
+				continue
+			}
+			if isAddress {
+				a := pfx.Addr()
+				if a.IsUnspecified() || a.IsMulticast() {
+					e.add(en.line, "%s %q: not usable as an interface address", key, item)
+					continue
+				}
+				if seen[a] {
+					e.add(en.line, "%s %s is listed twice", key, a)
+					continue
+				}
+				seen[a] = true
+			} else {
+				pfx = pfx.Masked()
+			}
+			out = append(out, pfx)
+		}
+	}
+	return out
+}
+
+func hasIPv6(prefixes []netip.Prefix) bool {
+	for _, p := range prefixes {
+		if p.Addr().Is6() {
+			return true
+		}
+	}
+	return false
+}
+
+// badNameChars checks a string against the characters the Linux kernel
+// refuses in interface names (see dev_valid_name). It returns "" if valid.
+func badNameChars(s string) string {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '/' || c == ':':
+			return fmt.Sprintf("the character %q is not allowed in interface names", c)
+		case c == ' ' || (c >= '\t' && c <= '\r'):
+			return "spaces are not allowed in interface names"
+		case c < 0x20 || c == 0x7f:
+			return "control characters are not allowed in interface names"
+		}
+	}
+	return ""
+}
+
+// badEndpoint checks a "host:port" endpoint without resolving it.
+// It returns "" if valid.
+func badEndpoint(s string) string {
+	host, port, err := net.SplitHostPort(s)
+	if err != nil {
+		return "expected host:port, such as 203.0.113.10:51820 or [2001:db8::1]:51820"
+	}
+	if host == "" {
+		return "missing host"
+	}
+	if strings.ContainsAny(host, " \t") {
+		return "spaces are not allowed in the host name"
+	}
+	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+		return fmt.Sprintf("port %q: expected a number from 1 to 65535", port)
+	}
+	return ""
+}
