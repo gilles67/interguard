@@ -34,6 +34,7 @@ const (
 
 func printUsage() {
 	fmt.Printf("Usage: %s [-f/--foreground] INTERFACE-NAME\n", os.Args[0])
+	fmt.Printf("       %s check CONFIG-FILE\n", os.Args[0])
 }
 
 func warning() {
@@ -61,6 +62,10 @@ func main() {
 	if len(os.Args) == 2 && os.Args[1] == "--version" {
 		fmt.Printf("interguard v%s\n\nInterGuard, a fork of wireguard-go, for %s-%s.\nInformation available at https://github.com/gilles67/interguard.\nCopyright (C) Jason A. Donenfeld <Jason@zx2c4.com>.\n", Version, runtime.GOOS, runtime.GOARCH)
 		return
+	}
+
+	if len(os.Args) >= 2 && os.Args[1] == "check" {
+		os.Exit(runCheck(os.Args[2:], os.Stdout, os.Stderr))
 	}
 
 	warning()
