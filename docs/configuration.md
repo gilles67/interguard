@@ -1,6 +1,8 @@
 # Configuration (draft)
 
-Status: draft. Nothing here is implemented yet; key names may change.
+Status: draft. The config file parser and `interguard check` are implemented (package
+`config`); the daemon does not read the file yet, and the UAPI keys are not implemented.
+Key names may still change.
 
 ## Concepts
 
@@ -83,31 +85,58 @@ ip vrf exec vrf-wan2 interguard wan2
 The UDP socket then lives in that VRF, so both hubs can use the same `ListenPort`.
 The underlay VRF is not a config key: it is chosen at launch time.
 
+A complete example is in [`examples/wan1.conf`](../examples/wan1.conf).
+
+### Syntax
+
+- One `Key = Value` per line. `#` starts a comment, also at the end of a line.
+- Section and key names are case-insensitive, as with `wg`.
+- Unknown sections and keys are errors (`[Interface]` is rejected: use `[Hub]`).
+- A key may appear only once per section, except `Address` and `AllowedIPs`, whose lines add
+  up.
+- Empty values (`Key =`) are errors: leave the line out to use the default.
+
 ### `[Hub]`
+
+Exactly one per file.
 
 | Key | Meaning |
 | --- | --- |
-| `PrivateKey` | Private key shared by all peers of this hub. |
-| `ListenPort` | UDP listening port shared by all peers of this hub. |
+| `PrivateKey` | Required. Private key shared by all peers of this hub (`wg genkey`). |
+| `ListenPort` | UDP listening port shared by all peers of this hub, 0 to 65535. Default: random. |
 | `Prefix` | Optional prefix prepended to every peer interface name (e.g. `w1-`). Default: empty. |
-| `FwMark` | fwmark on outgoing UDP packets (as in WireGuard). |
+| `FwMark` | fwmark on outgoing UDP packets (as in WireGuard): `off`, decimal or `0x` hex. Default: off. |
 
 ### `[Peer]`
 
+At least one per file.
+
 | Key | Meaning |
 | --- | --- |
-| `PublicKey` | Remote public key. Must be unique within a hub. |
-| `PresharedKey` | Optional, as in WireGuard. |
-| `Endpoint` | Optional remote `host:port`. Roaming works as in WireGuard. |
-| `PersistentKeepalive` | Optional, as in WireGuard. Recommended for fast carrier detection. |
-| `Interface` | Interface name, appended to the hub `Prefix` (`w1-` + `paris` = `w1-paris`). |
-| `Address` | Addresses assigned to that interface, comma separated. |
-| `MTU` | Interface MTU (default 1420). |
+| `PublicKey` | Required. Remote public key. Must be unique within a hub, and differ from the hub's own key. |
+| `PresharedKey` | Optional, as in WireGuard (`wg genpsk`). |
+| `Endpoint` | Optional remote `host:port` (`[addr]:port` for IPv6). Roaming works as in WireGuard. |
+| `PersistentKeepalive` | Optional, in seconds, or `off` (default). Recommended for fast carrier detection. |
+| `Interface` | Required. Interface name, appended to the hub `Prefix` (`w1-` + `paris` = `w1-paris`). |
+| `Address` | Addresses assigned to that interface, with prefix length (`169.254.10.1/30`), comma separated. |
+| `MTU` | Interface MTU, 68 to 65535, at least 1280 if the interface has IPv6 addresses. Default: 1420. |
 | `VRF` | Optional overlay VRF to enslave the interface to (where BGP runs). The VRF must exist. |
-| `SourceFilter` / `AllowedIPs` | Optional per-peer anti-spoofing filter. Off by default: any source is accepted. |
+| `AllowedIPs` | Optional per-peer source filter, comma separated networks. When set, packets from this peer are accepted only if their source address is in one of them. When absent (default), any source is accepted. |
 
-The full interface name (`Prefix` + `Interface`) must fit the Linux limit of 15 characters;
-the daemon rejects the peer otherwise.
+### Validation
+
+`interguard check <file>` validates a file without starting anything, prints every
+problem as `file:line: message`, and on success prints the interfaces that would be
+created. It exits with 0 if the file is valid, 1 if not, 2 on wrong usage.
+
+Rules besides those in the tables above:
+
+- Keys are base64 encodings of 32 bytes, as printed by `wg genkey` / `wg pubkey`.
+- The full interface name (`Prefix` + `Interface`) must fit the Linux limit of 15
+  characters and be unique within the hub. `Prefix`, `Interface` and `VRF` may not contain
+  `/`, `:`, spaces or control characters, and `.` / `..` are reserved (Linux rules).
+- An address may appear only once per interface. The same address on different interfaces
+  is fine (e.g. `fe80::1/64` on every peer interface).
 
 ## UAPI extensions
 
@@ -127,7 +156,7 @@ Peer level (after a `public_key=` line):
 | `mtu` | Interface MTU. |
 | `address` | One address with prefix length; repeatable. |
 | `vrf` | Overlay VRF name, empty to detach. |
-| `source_filter` | `true` or `false`. |
+| `source_filter` | `true` or `false`. Set to `true` when the peer has `AllowedIPs` in the config file; the networks themselves use the standard `allowed_ip` key. |
 
 `get=1` output stays compatible with `wg show`; the new keys are appended.
 

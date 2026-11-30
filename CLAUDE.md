@@ -35,9 +35,15 @@ device, send or receive paths.
 
 Early stage. Upstream wireguard-go has been imported with its full history (remote
 `upstream`, https://git.zx2c4.com/wireguard-go, merged at `b3bc704`), the Go module renamed
-to `github.com/gilles67/interguard` and the binary to `interguard`. No InterGuard-specific
-change has landed yet; the plan is in `docs/design.md` ("Implementation plan"). Keep this
-file up to date as packages land.
+to `github.com/gilles67/interguard` and the binary to `interguard`. The plan is in
+`docs/design.md` ("Implementation plan"). Keep this file up to date as packages land.
+
+Landed so far:
+
+- `config/`: parser and validator for the `[Hub]` / `[Peer]` file
+  (`docs/configuration.md`). Not used by the daemon yet.
+- `interguard check <file>` (`check.go`): validates a config file and prints the interfaces
+  it would create. Example file: `examples/wan1.conf`.
 
 To pull upstream fixes: `git fetch upstream && git merge upstream/master`, then rewrite any
 new `golang.zx2c4.com/wireguard` imports to the InterGuard module path.
@@ -109,6 +115,7 @@ What InterGuard changes:
 make                 # build ./interguard
 go test ./...        # unit tests
 go vet ./...
+./interguard check examples/wan1.conf
 ```
 
 Planned: `sudo go test -tags integration ./tests/...` for namespace/VRF/BGP tests (root).
