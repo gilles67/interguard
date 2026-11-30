@@ -11,13 +11,14 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
-	"strconv"
+	"strings"
 
-	"github.com/gilles67/interguard/conn"
+	"github.com/gilles67/interguard/config"
 	"github.com/gilles67/interguard/device"
+	"github.com/gilles67/interguard/hub"
 	"github.com/gilles67/interguard/ipc"
-	"github.com/gilles67/interguard/tun"
 	"golang.org/x/sys/unix"
 )
 
@@ -27,35 +28,29 @@ const (
 )
 
 const (
-	ENV_WG_TUN_FD             = "WG_TUN_FD"
-	ENV_WG_UAPI_FD            = "WG_UAPI_FD"
 	ENV_WG_PROCESS_FOREGROUND = "WG_PROCESS_FOREGROUND"
+
+	// ENV_CONFIG_DIR overrides the directory of hub config files.
+	ENV_CONFIG_DIR     = "INTERGUARD_CONFIG_DIR"
+	defaultConfigDir   = "/etc/interguard"
+	configFileSuffix   = ".conf"
+	maxHubNameLen      = 64
+	hubNameUnsupported = "/ \t\n"
 )
 
 func printUsage() {
-	fmt.Printf("Usage: %s [-f/--foreground] INTERFACE-NAME\n", os.Args[0])
+	fmt.Printf("Usage: %s [-f/--foreground] HUB-NAME\n", os.Args[0])
 	fmt.Printf("       %s check CONFIG-FILE\n", os.Args[0])
+	fmt.Printf("\nHUB-NAME reads %s, the UAPI socket is named after it.\n", configPath("HUB-NAME"))
+	fmt.Printf("Set %s to use another directory.\n", ENV_CONFIG_DIR)
 }
 
-func warning() {
-	switch runtime.GOOS {
-	case "linux", "freebsd", "openbsd":
-		if os.Getenv(ENV_WG_PROCESS_FOREGROUND) == "1" {
-			return
-		}
-	default:
-		return
+func configPath(hubName string) string {
+	dir := os.Getenv(ENV_CONFIG_DIR)
+	if dir == "" {
+		dir = defaultConfigDir
 	}
-
-	fmt.Fprintln(os.Stderr, "┌──────────────────────────────────────────────────────┐")
-	fmt.Fprintln(os.Stderr, "│                                                      │")
-	fmt.Fprintln(os.Stderr, "│   Running wireguard-go is not required because this  │")
-	fmt.Fprintln(os.Stderr, "│   kernel has first class support for WireGuard. For  │")
-	fmt.Fprintln(os.Stderr, "│   information on installing the kernel module,       │")
-	fmt.Fprintln(os.Stderr, "│   please visit:                                      │")
-	fmt.Fprintln(os.Stderr, "│         https://www.wireguard.com/install/           │")
-	fmt.Fprintln(os.Stderr, "│                                                      │")
-	fmt.Fprintln(os.Stderr, "└──────────────────────────────────────────────────────┘")
+	return filepath.Join(dir, hubName+configFileSuffix)
 }
 
 func main() {
@@ -68,10 +63,8 @@ func main() {
 		os.Exit(runCheck(os.Args[2:], os.Stdout, os.Stderr))
 	}
 
-	warning()
-
 	var foreground bool
-	var interfaceName string
+	var hubName string
 	if len(os.Args) < 2 || len(os.Args) > 3 {
 		printUsage()
 		return
@@ -85,7 +78,7 @@ func main() {
 			printUsage()
 			return
 		}
-		interfaceName = os.Args[2]
+		hubName = os.Args[2]
 
 	default:
 		foreground = false
@@ -93,7 +86,12 @@ func main() {
 			printUsage()
 			return
 		}
-		interfaceName = os.Args[1]
+		hubName = os.Args[1]
+	}
+
+	if hubName == "" || len(hubName) > maxHubNameLen || strings.ContainsAny(hubName, hubNameUnsupported) {
+		fmt.Fprintf(os.Stderr, "Invalid hub name %q: use a short name such as wan1\n", hubName)
+		os.Exit(ExitSetupFailed)
 	}
 
 	if !foreground {
@@ -114,77 +112,23 @@ func main() {
 		return device.LogLevelError
 	}()
 
-	// open TUN device (or use supplied fd)
+	// read the config file; the daemonizing parent checks it too, so that
+	// most mistakes are reported before going to the background
 
-	tdev, err := func() (tun.Device, error) {
-		tunFdStr := os.Getenv(ENV_WG_TUN_FD)
-		if tunFdStr == "" {
-			return tun.CreateTUN(interfaceName, device.DefaultMTU)
-		}
-
-		// construct tun device from supplied fd
-
-		fd, err := strconv.ParseUint(tunFdStr, 10, 32)
-		if err != nil {
-			return nil, err
-		}
-
-		err = unix.SetNonblock(int(fd), true)
-		if err != nil {
-			return nil, err
-		}
-
-		file := os.NewFile(uintptr(fd), "")
-		return tun.CreateTUNFromFile(file, device.DefaultMTU)
-	}()
-
-	if err == nil {
-		realInterfaceName, err2 := tdev.Name()
-		if err2 == nil {
-			interfaceName = realInterfaceName
-		}
-	}
-
-	logger := device.NewLogger(
-		logLevel,
-		fmt.Sprintf("(%s) ", interfaceName),
-	)
-
-	logger.Verbosef("Starting interguard version %s", Version)
-
+	cfg, err := config.Load(configPath(hubName))
 	if err != nil {
-		logger.Errorf("Failed to create TUN device: %v", err)
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(ExitSetupFailed)
 	}
 
-	// open UAPI file (or use supplied fd)
-
-	fileUAPI, err := func() (*os.File, error) {
-		uapiFdStr := os.Getenv(ENV_WG_UAPI_FD)
-		if uapiFdStr == "" {
-			return ipc.UAPIOpen(interfaceName)
-		}
-
-		// use supplied fd
-
-		fd, err := strconv.ParseUint(uapiFdStr, 10, 32)
-		if err != nil {
-			return nil, err
-		}
-
-		return os.NewFile(uintptr(fd), ""), nil
-	}()
-	if err != nil {
-		logger.Errorf("UAPI listen error: %v", err)
-		os.Exit(ExitSetupFailed)
-		return
-	}
 	// daemonize the process
+	//
+	// Unlike upstream, the parent does not create the interfaces and pass
+	// them down: a hub has one per peer. The child does all the setup, so
+	// errors after the config check only show up in its log.
 
 	if !foreground {
 		env := os.Environ()
-		env = append(env, fmt.Sprintf("%s=3", ENV_WG_TUN_FD))
-		env = append(env, fmt.Sprintf("%s=4", ENV_WG_UAPI_FD))
 		env = append(env, fmt.Sprintf("%s=1", ENV_WG_PROCESS_FOREGROUND))
 		files := [3]*os.File{}
 		if os.Getenv("LOG_LEVEL") != "" && logLevel != device.LogLevelSilent {
@@ -197,46 +141,57 @@ func main() {
 			files[2], _ = os.Open(os.DevNull)
 		}
 		attr := &os.ProcAttr{
-			Files: []*os.File{
-				files[0], // stdin
-				files[1], // stdout
-				files[2], // stderr
-				tdev.File(),
-				fileUAPI,
-			},
-			Dir: ".",
-			Env: env,
+			Files: files[:],
+			Dir:   ".",
+			Env:   env,
 		}
 
 		path, err := os.Executable()
 		if err != nil {
-			logger.Errorf("Failed to determine executable: %v", err)
+			fmt.Fprintf(os.Stderr, "Failed to determine executable: %v\n", err)
 			os.Exit(ExitSetupFailed)
 		}
 
-		process, err := os.StartProcess(
-			path,
-			os.Args,
-			attr,
-		)
+		process, err := os.StartProcess(path, os.Args, attr)
 		if err != nil {
-			logger.Errorf("Failed to daemonize: %v", err)
+			fmt.Fprintf(os.Stderr, "Failed to daemonize: %v\n", err)
 			os.Exit(ExitSetupFailed)
 		}
 		process.Release()
 		return
 	}
 
-	device := device.NewDevice(tdev, conn.NewDefaultBind(), logger)
+	logger := device.NewLogger(
+		logLevel,
+		fmt.Sprintf("(%s) ", hubName),
+	)
 
-	logger.Verbosef("Device started")
+	logger.Verbosef("Starting interguard version %s", Version)
+
+	h, err := hub.Start(cfg, logger)
+	if err != nil {
+		logger.Errorf("Failed to start hub: %v", err)
+		os.Exit(ExitSetupFailed)
+	}
+
+	logger.Verbosef("Hub started with %d interfaces", len(cfg.Peers))
+
+	// open UAPI file
+
+	fileUAPI, err := ipc.UAPIOpen(hubName)
+	if err != nil {
+		logger.Errorf("UAPI listen error: %v", err)
+		h.Close()
+		os.Exit(ExitSetupFailed)
+	}
 
 	errs := make(chan error)
 	term := make(chan os.Signal, 1)
 
-	uapi, err := ipc.UAPIListen(interfaceName, fileUAPI)
+	uapi, err := ipc.UAPIListen(hubName, fileUAPI)
 	if err != nil {
 		logger.Errorf("Failed to listen on uapi socket: %v", err)
+		h.Close()
 		os.Exit(ExitSetupFailed)
 	}
 
@@ -247,7 +202,7 @@ func main() {
 				errs <- err
 				return
 			}
-			go device.IpcHandle(conn)
+			go h.Device().IpcHandle(conn)
 		}
 	}()
 
@@ -261,13 +216,13 @@ func main() {
 	select {
 	case <-term:
 	case <-errs:
-	case <-device.Wait():
+	case <-h.Wait():
 	}
 
-	// clean up
+	// clean up: closing the hub deletes its interfaces
 
 	uapi.Close()
-	device.Close()
+	h.Close()
 
 	logger.Verbosef("Shutting down")
 }
