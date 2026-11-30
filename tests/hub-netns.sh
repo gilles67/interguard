@@ -16,6 +16,13 @@
 # Both tunnels use the same link-local addresses: only per-peer interfaces
 # make that possible.
 #
+# Carrier: t-a and t-b have no carrier until their handshake. All sides send
+# keepalives every second; a has DeadTimeout = 3, so when its underlay link is
+# cut, t-a must lose carrier between 2 s (the last keepalive may predate the cut
+# by up to 1 s) and 5 s (3 s, plus 1 s between checks, plus up to 1 s for the
+# kernel to publish it), with 0.5 s of slack for scheduling, and get it back
+# when the link returns.
+#
 # Usage: tests/hub-netns.sh [INTERGUARD [WIREGUARD-GO]]
 #
 # Without arguments, interguard is built from this tree and wireguard-go from
@@ -74,13 +81,20 @@ nb() { ip netns exec "$nsb" "$@"; }
 ping4="ping -4 -c 3 -i 0.2 -W 2"
 ping6="ping -6 -c 3 -i 0.2 -W 2"
 link_exists() { nh ip link show "$1" >/dev/null 2>&1; }
-wait_for() { # wait_for COMMAND...: up to 5 s
-	for _ in $(seq 50); do
+# LOWER_UP is the carrier flag; NO-CARRIER is shown when it is off.
+has_carrier() { ip -n "$nsh" link show "$1" | grep -q LOWER_UP; }
+wait_secs() { # wait_secs SECONDS COMMAND...
+	local n=$(($1 * 10))
+	shift
+	for _ in $(seq "$n"); do
 		"$@" && return 0
 		sleep 0.1
 	done
 	return 1
 }
+wait_for() { wait_secs 5 "$@"; }
+now() { date +%s.%N; }
+elapsed() { awk -v a="$1" -v b="$(now)" 'BEGIN { printf "%.1f", b - a }'; }
 
 # In a user namespace, /run belongs to the real root: use a private one
 # (the mount namespace is private, so the host does not see it).
@@ -144,6 +158,8 @@ Prefix = t-
 [Peer]
 PublicKey = $(cat "$tmp/a.pub")
 Endpoint = 10.0.1.2:51820
+PersistentKeepalive = 1
+DeadTimeout = 3
 Interface = a
 Address = 192.168.10.1/30, fe80::1/64
 AllowedIPs = 192.168.10.2/32, fe80::/64
@@ -151,6 +167,7 @@ AllowedIPs = 192.168.10.2/32, fe80::/64
 [Peer]
 PublicKey = $(cat "$tmp/b.pub")
 Endpoint = 10.0.2.2:51820
+PersistentKeepalive = 1
 Interface = b
 Address = 192.168.20.1/30, fe80::1/64
 VRF = vrf-core
@@ -162,6 +179,11 @@ INTERGUARD_CONFIG_DIR=$tmp/conf LOG_LEVEL=verbose \
 pids+=($!)
 hub_pid=$!
 
+echo
+check "hub created t-a and t-b" wait_for eval 'link_exists t-a && link_exists t-b'
+check_not "t-a has no carrier before any peer runs" has_carrier t-a
+check "t-a carrier down logged" grep -q "t-a: carrier down (waiting for a handshake)" "$tmp/hub.log"
+
 # --- standard wireguard-go peers ----------------------------------------------
 
 start_peer() { # start_peer NS NAME KEY ADDR4 HUB-ENDPOINT
@@ -170,7 +192,8 @@ start_peer() { # start_peer NS NAME KEY ADDR4 HUB-ENDPOINT
 	pids+=($!)
 	wait_for test -S "/run/wireguard/$name.sock"
 	wg set "$name" private-key "$key" listen-port 51820 \
-		peer "$(cat "$tmp/hub.pub")" endpoint "$endpoint" allowed-ips 0.0.0.0/0,::/0
+		peer "$(cat "$tmp/hub.pub")" endpoint "$endpoint" allowed-ips 0.0.0.0/0,::/0 \
+		persistent-keepalive 1
 	ip -n "$ns" addr add "$addr" dev "$name"
 	ip -n "$ns" addr add fe80::2/64 dev "$name" nodad
 	ip -n "$ns" link set "$name" up
@@ -180,8 +203,9 @@ start_peer "$nsb" wgb "$tmp/b.key" 192.168.20.2/30 10.0.2.1:51820
 
 # --- tests ----------------------------------------------------------------------
 
-echo
-check "hub created t-a and t-b" wait_for eval 'link_exists t-a && link_exists t-b'
+check "t-a gets carrier after the handshake" wait_for has_carrier t-a
+check "t-b gets carrier after the handshake" wait_for has_carrier t-b
+check "t-a carrier up logged" grep -q "t-a: carrier up (handshake completed)" "$tmp/hub.log"
 check "t-b is in VRF vrf-core" sh -c "ip -n $nsh -d link show t-b | grep -q 'vrf_slave table 100'"
 check "t-a has MTU 1420" sh -c "ip -n $nsh link show t-a | grep -q 'mtu 1420'"
 
@@ -193,6 +217,35 @@ check "IPv6 link-local hub -> a (fe80::2%t-a)" nh $ping6 fe80::2%t-a
 check "IPv6 link-local hub -> b (fe80::2%t-b, same address)" nh $ping6 fe80::2%t-b
 check "IPv6 link-local a -> hub" na $ping6 fe80::1%wga
 check "IPv6 link-local b -> hub" nb $ping6 fe80::1%wgb
+
+# Status and wg show (wg ignores the InterGuard UAPI keys).
+check "interguard status shows t-a up" sh -c "'$interguard' status $hub | grep -E '^  t-a +up '"
+check "interguard status lists every hub" sh -c "'$interguard' status | grep -q 'hub $hub'"
+check "wg show still works" wg show "$hub"
+
+# Cut a's underlay: t-a loses carrier within its dead timeout, t-b keeps it.
+start=$(now)
+ip -n "$nsa" link set ul down
+if wait_secs 10 eval '! has_carrier t-a'; then
+	took=$(elapsed "$start")
+	check "t-a loses carrier within 5.5 s after the cut (took ${took} s)" awk -v t="$took" 'BEGIN { exit !(t <= 5.5) }'
+	check "t-a does not lose carrier too early (took ${took} s, at least 1.9 s)" awk -v t="$took" 'BEGIN { exit !(t >= 1.9) }'
+else
+	fail "t-a loses carrier after the cut"
+fi
+check "t-a carrier down logged with the reason" grep -q "t-a: carrier down (nothing received for 3s)" "$tmp/hub.log"
+check "status shows the reason" sh -c "'$interguard' status $hub | grep -q 'down (nothing received for 3s)'"
+check "t-b keeps its carrier" has_carrier t-b
+
+# Restore it: carrier back, traffic flows again.
+start=$(now)
+ip -n "$nsa" link set ul up
+if wait_secs 10 has_carrier t-a; then
+	pass "t-a gets carrier back after $(elapsed "$start") s"
+else
+	fail "t-a gets carrier back"
+fi
+check "IPv4 hub -> a after recovery" nh $ping4 192.168.10.2
 
 # Source filter: a has AllowedIPs, b has none. Both peers send from an extra
 # address that the hub routes back through their interface.
