@@ -30,6 +30,7 @@ type peerTUN struct {
 	removed atomic.Bool // the peer was removed: its TUN is closed for good
 	mtu     atomic.Int32
 	filter  atomic.Pointer[sourceFilter] // nil: accept any source
+	carrier peerCarrier                  // see peer_carrier.go
 }
 
 // tunRef boxes a tun.Device so that it fits in an atomic.Pointer.
@@ -78,6 +79,7 @@ func (peer *Peer) AttachTUN(t tun.Device) error {
 	device.queue.encryption.wg.Add(1) // RoutineReadFromTUN writes to the encryption queue
 	go peer.RoutineReadFromTUN(t)
 	go peer.RoutineTUNEventReader(t)
+	peer.startCarrier(t)
 	return nil
 }
 
@@ -97,6 +99,7 @@ func (peer *Peer) closeTUN() {
 	if peer.iface.removed.Swap(true) {
 		return
 	}
+	peer.stopCarrier()
 	if t := peer.tunDevice(); t != nil {
 		if err := t.Close(); err != nil {
 			peer.device.log.Errorf("%v - Failed to close TUN: %v", peer, err)

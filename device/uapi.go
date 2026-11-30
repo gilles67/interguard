@@ -124,6 +124,7 @@ func (device *Device) IpcGetOperation(w io.Writer) error {
 				sendf("allowed_ip=%s", prefix.String())
 				return true
 			})
+			peer.ipcGetCarrier(sendf) // InterGuard keys, after the standard ones
 		}
 	}()
 

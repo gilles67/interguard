@@ -25,6 +25,7 @@ type hubTest struct {
 	hub        *Device
 	hubPeers   [2]*Peer
 	hubTUNs    [2]*tuntest.ChannelTUN
+	carriers   [2]*carrierTUN // wraps hubTUNs, records carrier changes
 	remotes    [2]*Device
 	remoteTUNs [2]*tuntest.ChannelTUN
 	remoteKeys [2]NoisePublicKey
@@ -100,7 +101,8 @@ func genHub(t *testing.T) *hubTest {
 		}
 		h.hubPeers[i] = h.hub.LookupPeer(pub)
 		h.hubTUNs[i] = tuntest.NewChannelTUN()
-		if err := h.hubPeers[i].AttachTUN(h.hubTUNs[i].TUN()); err != nil {
+		h.carriers[i] = &carrierTUN{Device: h.hubTUNs[i].TUN(), states: make(chan bool, 100)}
+		if err := h.hubPeers[i].AttachTUN(h.carriers[i]); err != nil {
 			t.Fatal(err)
 		}
 	}
