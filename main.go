@@ -9,6 +9,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -115,10 +116,15 @@ func main() {
 	// read the config file; the daemonizing parent checks it too, so that
 	// most mistakes are reported before going to the background
 
-	cfg, err := config.Load(configPath(hubName))
+	path := configPath(hubName)
+	cfg, err := config.Load(path)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(ExitSetupFailed)
+	}
+	if os.Getenv(ENV_WG_PROCESS_FOREGROUND) != "1" {
+		// not in the daemonized child: the parent already printed them
+		printWarnings(os.Stderr, path, cfg)
 	}
 
 	// daemonize the process
@@ -168,7 +174,13 @@ func main() {
 
 	logger.Verbosef("Starting interguard version %s", Version)
 
-	h, err := hub.Start(cfg, logger)
+	// carrier changes are shown unless LOG_LEVEL=silent
+	infof := device.DiscardLogf
+	if logLevel > device.LogLevelSilent {
+		infof = log.New(os.Stdout, fmt.Sprintf("INFO: (%s) ", hubName), log.Ldate|log.Ltime).Printf
+	}
+
+	h, err := hub.Start(cfg, hub.Options{Logger: logger, Infof: infof})
 	if err != nil {
 		logger.Errorf("Failed to start hub: %v", err)
 		os.Exit(ExitSetupFailed)

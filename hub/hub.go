@@ -25,10 +25,25 @@ type Hub struct {
 	dev *device.Device
 }
 
+// Options configures Start.
+type Options struct {
+	// Logger receives the device logs. Required.
+	Logger *device.Logger
+	// Infof receives state changes worth showing by default, such as carrier
+	// changes. Nil: Logger.Verbosef.
+	Infof func(format string, args ...any)
+}
+
 // Start creates the device, configures its key, port and peers, creates and
 // configures one interface per peer, and brings the device up. On error,
 // everything created so far is removed.
-func Start(cfg *config.Config, logger *device.Logger) (*Hub, error) {
+func Start(cfg *config.Config, opts Options) (*Hub, error) {
+	logger := opts.Logger
+	infof := opts.Infof
+	if infof == nil {
+		infof = logger.Verbosef
+	}
+
 	uapi, err := uapiConfig(cfg, net.ResolveUDPAddr)
 	if err != nil {
 		return nil, err
@@ -42,7 +57,7 @@ func Start(cfg *config.Config, logger *device.Logger) (*Hub, error) {
 
 	for i := range cfg.Peers {
 		p := &cfg.Peers[i]
-		if err := addInterface(dev, p); err != nil {
+		if err := addInterface(dev, p, infof); err != nil {
 			dev.Close() // also closes the TUNs attached so far
 			return nil, fmt.Errorf("interface %s: %w", p.Name, err)
 		}
@@ -56,13 +71,23 @@ func Start(cfg *config.Config, logger *device.Logger) (*Hub, error) {
 	return &Hub{dev: dev}, nil
 }
 
-// addInterface creates the peer's TUN, hands it to the device, then sets its
-// MTU, VRF and addresses and brings it up.
-func addInterface(dev *device.Device, p *config.Peer) error {
+// addInterface creates the peer's TUN, hands it to the device (carrier down),
+// then sets its MTU, VRF and addresses and brings it up. Carrier changes are
+// reported to infof.
+func addInterface(dev *device.Device, p *config.Peer, infof func(string, ...any)) error {
 	peer := dev.LookupPeer(device.NoisePublicKey(p.PublicKey))
 	if peer == nil {
 		return fmt.Errorf("peer %s not found in device", p.PublicKey)
 	}
+	name := p.Name
+	peer.SetCarrierFunc(func(up bool, reason string) {
+		state := "down"
+		if up {
+			state = "up"
+		}
+		infof("%s: carrier %s (%s)", name, state, reason)
+	})
+	peer.SetDeadTimeout(p.DeadTimeout)
 	t, err := tun.CreateTUN(p.Name, p.MTU)
 	if err != nil {
 		return fmt.Errorf("unable to create TUN: %w", err)

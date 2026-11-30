@@ -24,6 +24,7 @@ import (
 	"github.com/gilles67/interguard/config"
 	"github.com/gilles67/interguard/device"
 	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
 )
 
 const integrationConfig = `
@@ -55,7 +56,7 @@ func startTestHub(t *testing.T, conf string) (*Hub, error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Start(cfg, device.NewLogger(device.LogLevelError, "hub: "))
+	return Start(cfg, Options{Logger: device.NewLogger(device.LogLevelError, "hub: ")})
 }
 
 func addVRF(t *testing.T) *netlink.Vrf {
@@ -108,6 +109,10 @@ func TestStartCreatesInterfaces(t *testing.T) {
 	attrs := a.Attrs()
 	if attrs.MTU != 1380 || attrs.MasterIndex != vrf.Index || attrs.Flags&net.FlagUp == 0 {
 		t.Errorf("t-a: mtu %d, master %d (VRF is %d), flags %v", attrs.MTU, attrs.MasterIndex, vrf.Index, attrs.Flags)
+	}
+	// No handshake yet: up, but without carrier.
+	if attrs.RawFlags&unix.IFF_RUNNING != 0 || attrs.OperState == netlink.OperUp {
+		t.Errorf("t-a has carrier before any handshake: flags %v, oper state %v", attrs.Flags, attrs.OperState)
 	}
 	got := strings.Join(addrs(t, a), " ")
 	for _, want := range []string{"169.254.10.1/30", "fe80::1/64"} {
