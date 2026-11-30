@@ -34,4 +34,4 @@ go.work.sum
 # .vscode/
 
 # Built binary
-wireguard-go
+/interguard
