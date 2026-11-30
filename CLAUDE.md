@@ -1,0 +1,117 @@
+# CLAUDE.md
+
+Guidance for Claude Code (and humans) working in this repository.
+
+## What InterGuard is
+
+InterGuard is a fork of [wireguard-go](https://git.zx2c4.com/wireguard-go) that gives
+**each peer its own network interface** (TUN) while sharing **one UDP port and one
+private key** across all peers. One such instance is called a **hub**.
+
+- No AllowedIPs cryptokey routing on the interface side: everything written to a peer's
+  interface goes to that peer, everything received from that peer comes out of its
+  interface.
+- Each peer interface is a plain point-to-point link with its own name, addresses, MTU and
+  optional VRF, so dynamic routing (BGP, OSPF, BFD) runs on it like on any other link.
+- Interface carrier is down until a valid handshake exists, and goes down again when the
+  session expires, so routing daemons react quickly.
+- The wire protocol is unchanged: the remote side can be any standard WireGuard
+  implementation (kernel or userspace) with `AllowedIPs = 0.0.0.0/0, ::/0` for our key on a
+  dedicated interface.
+
+Main use case: **multi-WAN routers**. Each Internet uplink lives in its own VRF; one
+hub runs per WAN, started inside that WAN's VRF with `ip vrf exec`, and a
+per-hub `Prefix` keeps peer interface names apart (`w1-paris`, `w2-paris`). The
+overlay interfaces go into the VRF where BGP runs, which then sees one session per remote
+site per uplink.
+
+Target platform is **Linux** (kernel >= 5.0 for `TUNSETCARRIER`). Other platforms supported
+by upstream wireguard-go are out of scope unless stated otherwise.
+
+The full design is in [`docs/design.md`](docs/design.md). Read it before changing the
+device, send or receive paths.
+
+## Repository status
+
+Early stage. The upstream wireguard-go source has not been imported yet; the plan is in
+`docs/design.md` ("Implementation plan"). Keep this file up to date as packages land.
+
+## Licensing and naming (important)
+
+- Upstream wireguard-go is MIT licensed, Copyright (C) WireGuard LLC. When
+  importing upstream code, **keep the upstream copyright headers in every file** and keep
+  WireGuard LLC's copyright notice in `LICENSE` alongside the InterGuard one. Never strip
+  or rewrite upstream SPDX/copyright headers.
+- "WireGuard" is a registered trademark of Jason A. Donenfeld. Do not present InterGuard as
+  an official WireGuard project, do not use the WireGuard logo, and do not name binaries,
+  packages or modules `wireguard*`. Describing it as "a fork of wireguard-go" or
+  "compatible with WireGuard" is fine.
+- Our names: project `interguard`, daemon `interguard`, control tool `igctl`, config section
+  `[Hub]` (never `[Interface]`), hubs named after their WAN (e.g. `wan1`,
+  config `/etc/interguard/wan1.conf`), Go module `github.com/gilles67/interguard`.
+
+## Architecture in one page
+
+Inherited from wireguard-go and unchanged:
+
+- `Device` owns the private key, the UDP bind (one v4 + one v6 socket), the peer map keyed
+  by public key, and the index table.
+- Incoming transport packets are matched to a peer by **receiver index**
+  (`device.indexTable.Lookup`), handshakes by the decrypted static public key
+  (`device.LookupPeer`). No IP lookup is involved, so UDP demultiplexing needs no change.
+- Encryption is parallel, per-peer outbound/inbound queues keep ordering, GSO/GRO on Linux
+  TUN is kept.
+
+What InterGuard changes:
+
+1. **TUN per peer**: `Peer` gets its own `tun.Device` and MTU, created when the peer is added
+   and closed in `removePeerLocked`. Its name is `Prefix` + `Interface` (max 15 chars). The
+   device-level TUN becomes optional.
+2. **Send path**: `RoutineReadFromTUN` becomes per peer. No `allowedips.Lookup(dst)`: every
+   packet read from a peer's TUN is for that peer.
+3. **Receive path**: `RoutineSequentialReceiver` writes to `peer.tun`. The
+   `allowedips.Lookup(src) == peer` check is removed by default (needed for BGP prefixes and
+   IPv6 link-local / BGP unnumbered). An optional per-peer source filter may be added.
+4. **Carrier**: `TUNSETCARRIER` follows handshake / session state.
+5. **Config**: a wg-quick-like file where `[Interface]` is renamed `[Hub]`
+   (`PrivateKey`, `ListenPort`, `Prefix`, `FwMark`), and `igctl`. UAPI gains
+   device key `prefix=` and per-peer keys `interface_name=`, `mtu=`,
+   `address=`, `vrf=`, `source_filter=`. `get=1` output stays compatible so `wg show` keeps
+   working for keys, endpoints and handshakes.
+6. **VRFs**: underlay, no config key: the hub is launched in its WAN VRF with
+   `ip vrf exec <vrf> interguard ...`, so its UDP socket lives there; overlay, each peer interface is enslaved to its `VRF` via netlink, with addresses, MTU and link up
+   done by the daemon. VRFs themselves are managed by the administrator.
+
+## Working conventions
+
+- Language: Go, same version as the upstream wireguard-go we fork from (see `go.mod` once
+  imported). Code, comments, commit messages and docs are in **English**.
+- Keep the diff against upstream small and localized (`device/`, `tun/`, `ipc/`, new
+  packages). Prefer new files over rewriting upstream ones, so upstream fixes can be merged.
+- Do not change the wire protocol or the cryptography. Anything that would make us
+  incompatible with a standard WireGuard peer is a bug.
+- Format with `gofmt`, vet with `go vet ./...`, test with `go test ./...`.
+- Unit tests use the in-memory `tun/tuntest` device; extend `device/device_test.go` style
+  tests for per-peer TUNs rather than requiring root.
+- Integration tests (network namespaces, VRFs, FRR/BGP) need root and a Linux host; keep
+  them behind a build tag (e.g. `//go:build integration`) so `go test ./...` stays
+  unprivileged.
+
+## Commands
+
+Not available yet (no Go code imported). Expected once the fork lands:
+
+```sh
+make                 # build ./interguard
+go test ./...        # unit tests
+go vet ./...
+sudo go test -tags integration ./tests/...   # namespace/VRF/BGP tests (root)
+```
+
+Note: the dev machine `app0` does not have Go installed at the time of writing.
+
+## Docs map
+
+- [`README.md`](README.md): what it is, quick start for users.
+- [`docs/design.md`](docs/design.md): design, rationale and implementation plan.
+- [`docs/configuration.md`](docs/configuration.md): config file and UAPI keys (draft).

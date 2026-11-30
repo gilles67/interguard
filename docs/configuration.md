@@ -1,0 +1,145 @@
+# Configuration (draft)
+
+Status: draft. Nothing here is implemented yet; key names may change.
+
+## Concepts
+
+- A **hub** is one InterGuard instance: one private key, one UDP listening port,
+  usually started inside the VRF of one WAN uplink with `ip vrf exec`.
+- Each **peer** of a hub gets its own network interface, named
+  `<Prefix><Interface>`, with its own addresses, MTU and optional overlay VRF.
+- A router with several Internet uplinks runs **one hub per WAN**, each started in
+  that WAN's VRF. Every tunnel then leaves through a known uplink, and the routing daemon
+  (BGP, BFD...) sees one interface per tunnel per WAN.
+
+## Config file
+
+A wg-quick-like file read by the daemon, one file per hub. The `[Hub]`
+section describes the shared UDP side; each `[Peer]` section describes one peer **and its
+own network interface**.
+
+Example: a router with two uplinks, each in its own VRF (`vrf-wan1`, `vrf-wan2`), reaching
+the same two sites (Paris, Lyon) over both uplinks. Overlay interfaces go into `vrf-core`,
+where BGP runs.
+
+`/etc/interguard/wan1.conf`:
+
+```ini
+[Hub]
+PrivateKey = ...
+ListenPort = 51820
+Prefix = w1-
+
+[Peer]
+# Interface name: w1-paris
+PublicKey = ...
+Endpoint = 203.0.113.10:51820
+Interface = paris
+Address = 169.254.10.1/30, fe80::1/64
+VRF = vrf-core
+MTU = 1420
+
+[Peer]
+# Interface name: w1-lyon
+PublicKey = ...
+Endpoint = 198.51.100.20:51820
+Interface = lyon
+Address = 169.254.11.1/30, fe80::1/64
+VRF = vrf-core
+```
+
+`/etc/interguard/wan2.conf`:
+
+```ini
+[Hub]
+PrivateKey = ...
+ListenPort = 51820
+Prefix = w2-
+
+[Peer]
+# Interface name: w2-paris
+PublicKey = ...
+Endpoint = 203.0.113.10:51821
+Interface = paris
+Address = 169.254.20.1/30, fe80::1/64
+VRF = vrf-core
+
+[Peer]
+# Interface name: w2-lyon
+PublicKey = ...
+Endpoint = 198.51.100.20:51821
+Interface = lyon
+Address = 169.254.21.1/30, fe80::1/64
+VRF = vrf-core
+```
+
+Start each hub in its WAN VRF:
+
+```sh
+ip vrf exec vrf-wan1 interguard wan1
+ip vrf exec vrf-wan2 interguard wan2
+```
+
+The UDP socket then lives in that VRF, so both hubs can use the same `ListenPort`.
+The underlay VRF is not a config key: it is chosen at launch time.
+
+### `[Hub]`
+
+| Key | Meaning |
+| --- | --- |
+| `PrivateKey` | Private key shared by all peers of this hub. |
+| `ListenPort` | UDP listening port shared by all peers of this hub. |
+| `Prefix` | Optional prefix prepended to every peer interface name (e.g. `w1-`). Default: empty. |
+| `FwMark` | fwmark on outgoing UDP packets (as in WireGuard). |
+
+### `[Peer]`
+
+| Key | Meaning |
+| --- | --- |
+| `PublicKey` | Remote public key. Must be unique within a hub. |
+| `PresharedKey` | Optional, as in WireGuard. |
+| `Endpoint` | Optional remote `host:port`. Roaming works as in WireGuard. |
+| `PersistentKeepalive` | Optional, as in WireGuard. Recommended for fast carrier detection. |
+| `Interface` | Interface name, appended to the hub `Prefix` (`w1-` + `paris` = `w1-paris`). |
+| `Address` | Addresses assigned to that interface, comma separated. |
+| `MTU` | Interface MTU (default 1420). |
+| `VRF` | Optional overlay VRF to enslave the interface to (where BGP runs). The VRF must exist. |
+| `SourceFilter` / `AllowedIPs` | Optional per-peer anti-spoofing filter. Off by default: any source is accepted. |
+
+The full interface name (`Prefix` + `Interface`) must fit the Linux limit of 15 characters;
+the daemon rejects the peer otherwise.
+
+## UAPI extensions
+
+The standard wireguard-go UAPI (`set=1` / `get=1`) is kept, with new keys.
+
+Device level (before any `public_key=` line):
+
+| Key | Value |
+| --- | --- |
+| `prefix` | Prefix for peer interface names. |
+
+Peer level (after a `public_key=` line):
+
+| Key | Value |
+| --- | --- |
+| `interface_name` | Interface name, without the prefix. |
+| `mtu` | Interface MTU. |
+| `address` | One address with prefix length; repeatable. |
+| `vrf` | Overlay VRF name, empty to detach. |
+| `source_filter` | `true` or `false`. |
+
+`get=1` output stays compatible with `wg show`; the new keys are appended.
+
+## Remote side
+
+The remote peer runs standard WireGuard. Give each InterGuard hub key a dedicated
+interface and:
+
+```ini
+[Peer]
+PublicKey = <InterGuard hub public key>
+AllowedIPs = 0.0.0.0/0, ::/0
+```
+
+and set `Table = off` (wg-quick) so routes come from your routing daemon instead.
