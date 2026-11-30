@@ -38,9 +38,11 @@ func TestSetCarrier(t *testing.T) {
 		}
 		return iface.Flags&net.FlagRunning != 0
 	}
+	// The kernel publishes carrier changes through linkwatch, which may
+	// delay them by up to about a second.
 	wait := func(want bool) {
 		t.Helper()
-		for i := 0; i < 100; i++ {
+		for i := 0; i < 300; i++ {
 			if running() == want {
 				return
 			}
