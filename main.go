@@ -42,6 +42,7 @@ const (
 func printUsage() {
 	fmt.Printf("Usage: %s [-f/--foreground] HUB-NAME\n", os.Args[0])
 	fmt.Printf("       %s check CONFIG-FILE\n", os.Args[0])
+	fmt.Printf("       %s status [HUB-NAME...]\n", os.Args[0])
 	fmt.Printf("\nHUB-NAME reads %s, the UAPI socket is named after it.\n", configPath("HUB-NAME"))
 	fmt.Printf("Set %s to use another directory.\n", ENV_CONFIG_DIR)
 }
@@ -62,6 +63,10 @@ func main() {
 
 	if len(os.Args) >= 2 && os.Args[1] == "check" {
 		os.Exit(runCheck(os.Args[2:], os.Stdout, os.Stderr))
+	}
+
+	if len(os.Args) >= 2 && os.Args[1] == "status" {
+		os.Exit(runStatus(os.Args[2:], os.Stdout, os.Stderr))
 	}
 
 	var foreground bool
