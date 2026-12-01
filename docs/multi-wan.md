@@ -226,7 +226,7 @@ The bench measures it (`tests/bgp/run.sh --scenario multiwan`): about 1 s to mov
 | --- | --- |
 | `interguard status` shows no WAN VRF, or the log says `in the default VRF` | `WAN_VRF` in `/etc/interguard/<hub>.env`; `systemctl cat interguard@<hub>`; `ip vrf identify $(systemctl show -p MainPID --value interguard@<hub>)` |
 | `Failed to setup vrf cgroup2 directory` or `Failed to load BPF prog` in the journal | `ip vrf exec` needs cgroup2 (mounted on `/sys/fs/cgroup` by systemd) and root with `CAP_BPF` (or `CAP_SYS_ADMIN` before Linux 5.8); check `CapabilityBoundingSet` if you changed the unit |
-| `Cannot find device "vrf-wan1"` | the WAN VRF does not exist yet: create it in the network configuration, which runs before `network-online.target` |
+| `Invalid VRF name` | the WAN VRF does not exist yet: create it in the network configuration, which runs before `network-online.target` |
 | `hub wan1 is already running (pid N)` | `systemctl status interguard@wan1`; another process (a manual run?) has the lock |
 | `interface w1-paris (...) already exists` | two hubs with the same `Prefix`, or a leftover interface: `ip -d link show w1-paris`, then `ip link del w1-paris` |
 | No handshake on one WAN | `ss -uanp \| grep 51820` must show `0.0.0.0%vrf-wanN:51820` for each hub; `ip route show vrf vrf-wanN` needs a default route; `ip route get <site address> vrf vrf-wanN` must leave through that WAN; firewall rules on that WAN |
