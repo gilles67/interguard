@@ -3,12 +3,14 @@
 #
 # Copyright (C) 2026 gilles67.
 #
-# Usage: tests/bgp/run.sh [--scenario default|vrf|all] [--shell]
+# Usage: tests/bgp/run.sh [--scenario default|vrf|multiwan|all] [--shell]
 #
 # Builds the BGP bench (setup.sh), checks it, and tears it down (teardown.sh),
 # for each scenario:
 #   default  peer interfaces and BGP in the hub's default VRF
 #   vrf      peer interfaces in VRF vrf-core on the hub, BGP in that VRF
+#   multiwan two hubs, one per WAN VRF, each site reachable over both WANs
+#            (examples/multi-wan); see run_multiwan for its checks
 #
 # Checks, each reported as [OK] or [ÉCHEC]:
 #   a. both BGP sessions reach Established (with BFD up);
@@ -29,15 +31,15 @@ here=$(cd "$(dirname "$0")" && pwd)
 source "$here/lib.sh"
 
 args=("$@") # the loop below consumes them; env.sh needs them again
-scenarios=(default vrf)
+scenarios=(default vrf multiwan)
 shell=false
 while (($#)); do
 	case "$1" in
 	--scenario)
 		case "${2:-}" in
-		default | vrf) scenarios=("$2") ;;
-		all) scenarios=(default vrf) ;;
-		*) die "--scenario takes default, vrf or all" ;;
+		default | vrf | multiwan) scenarios=("$2") ;;
+		all) scenarios=(default vrf multiwan) ;;
+		*) die "--scenario takes default, vrf, multiwan or all" ;;
 		esac
 		shift 2
 		;;
@@ -45,7 +47,7 @@ while (($#)); do
 		shell=true
 		shift
 		;;
-	*) die "usage: $0 [--scenario default|vrf|all] [--shell]" ;;
+	*) die "usage: $0 [--scenario default|vrf|multiwan|all] [--shell]" ;;
 	esac
 done
 
@@ -68,15 +70,19 @@ trap '"$here/teardown.sh" >/dev/null 2>&1' EXIT
 
 if $shell; then
 	scenario=${scenarios[0]}
-	"$here/setup.sh" $([[ $scenario == vrf ]] && echo --vrf) || exit 1
+	case $scenario in
+	vrf) "$here/setup.sh" --vrf || exit 1 ;;
+	multiwan) "$here/setup-multiwan.sh" || exit 1 ;;
+	*) "$here/setup.sh" || exit 1 ;;
+	esac
 	cat <<EOF
 
-You are in the bench. Examples:
-  ip netns exec hub vtysh -N hub        FRR shell of the hub (site1, site2 likewise)
-  ip -n hub link show                   the hub's interfaces (ig-site1, ig-site2)
-  $INTERGUARD status hub
-  ip netns exec site1 ping -I 192.168.1.1 192.168.2.1
-  kill \$(cat $STATE/site1-wireguard-go.pid)   cut site1
+You are in the bench ($scenario). Examples:
+  ip -br link; ip netns list             namespaces: hub, sites, WANs
+  ip netns exec hub vtysh -N hub         FRR shell of the hub (sites likewise)
+  $INTERGUARD status                     every hub, with its WAN VRF
+  ip netns exec site1 ping -I 192.168.1.1 192.168.2.1    (multiwan: paris, lyon)
+  ip -n wan1 link set br0 down           multiwan: cut WAN 1
 Logs: $STATE/logs. Type exit to tear the bench down.
 EOF
 	bash -i
@@ -211,8 +217,125 @@ run_scenario() {
 	"$here/teardown.sh"
 }
 
+# --- multiwan ------------------------------------------------------------------
+
+# Hub-side tunnel addresses of each site, per WAN: paris .1, lyon .3.
+MW_PEERS_W1=(10.255.1.1 10.255.1.3)
+MW_PEERS_W2=(10.255.2.1 10.255.2.3)
+
+all_up() { # all_up PEER...: every hub session in vrf-core is Established
+	local p
+	for p in "$@"; do
+		[[ $(bgp_state hub "$p" vrf-core) == Established ]] || return 1
+	done
+}
+all_down() { # all_down PEER...: no hub session in vrf-core is Established
+	local p
+	for p in "$@"; do
+		[[ $(bgp_state hub "$p" vrf-core) != Established ]] || return 1
+	done
+}
+all_bfd() { # all_bfd up|down PEER...
+	local want=$1 p state
+	shift
+	for p in "$@"; do
+		state=$(bfd_state hub "$p" vrf-core)
+		if [[ $want == up ]]; then [[ $state == up ]] || return 1; else [[ $state != up ]] || return 1; fi
+	done
+}
+carriers() { # carriers up|down IFACE...
+	local want=$1 i
+	shift
+	for i in "$@"; do
+		if [[ $want == up ]]; then has_carrier hub "$i" || return 1; else ! has_carrier hub "$i" || return 1; fi
+	done
+}
+# paris_via WAN: paris sends to lyon's loopback over WAN (1 or 2).
+paris_via() { ip -n paris route get 192.168.2.1 from 192.168.1.1 2>/dev/null | grep -q "dev paris-w$1"; }
+# hub_via WAN: the hub sends to lyon's loopback over WAN.
+hub_via() { ip -n hub route get 192.168.2.1 vrf vrf-core 2>/dev/null | grep -q "dev w$1-lyon"; }
+ping_mw() { in_ns paris ping -c 3 -i 0.2 -W 2 -I 192.168.1.1 192.168.2.1 >/dev/null 2>&1; }
+
+cond_w1_bfd_down() { all_bfd down "${MW_PEERS_W1[@]}"; }
+cond_w1_bgp_down() { all_down "${MW_PEERS_W1[@]}"; }
+cond_w1_carrier_down() { carriers down w1-paris w1-lyon; }
+cond_paris_via_w2() { paris_via 2; }
+cond_hub_via_w2() { hub_via 2; }
+cond_w1_carrier_up() { carriers up w1-paris w1-lyon; }
+cond_w1_bfd_up() { all_bfd up "${MW_PEERS_W1[@]}"; }
+cond_w1_bgp_up() { all_up "${MW_PEERS_W1[@]}"; }
+cond_paris_via_w1() { paris_via 1; }
+cond_hub_via_w1() { hub_via 1; }
+
+run_multiwan() {
+	local start
+	echo
+	echo "=== Scenario multiwan: hubs wan1 and wan2 in WAN VRFs, paris and lyon over both WANs"
+	"$here/setup-multiwan.sh" >/dev/null || {
+		ko "setup failed"
+		return
+	}
+
+	echo "0. Hub UDP sockets follow their WAN VRF"
+	if [[ $IG_BENCH_REAL_ROOT == 1 ]]; then
+		echo "  (hubs started with ip vrf exec)"
+	else
+		echo "  (not real root: hubs bound by the bench build, like ip vrf exec; see docs/testing.md)"
+	fi
+	check "hub wan1 listens on 51820 in vrf-wan1, hub wan2 on 51820 in vrf-wan2" \
+		eval 'in_ns hub ss -uanH | grep -q "%vrf-wan1:51820" && in_ns hub ss -uanH | grep -q "%vrf-wan2:51820"'
+	check "interguard status shows both WAN VRFs" \
+		eval '"$INTERGUARD" status | grep -q "hub wan1 (WAN VRF vrf-wan1)" && "$INTERGUARD" status | grep -q "hub wan2 (WAN VRF vrf-wan2)"'
+	check "the hub's default VRF has no route to the WANs" eval '! ip -n hub route get 100.64.1.11 >/dev/null 2>&1'
+
+	echo "a. 4 BGP sessions"
+	start=$(now)
+	if wait_until 60 all_up "${MW_PEERS_W1[@]}" "${MW_PEERS_W2[@]}"; then
+		ok "hub <-> paris and lyon, over WAN 1 and WAN 2: 4 sessions Established after $(since "$start") s"
+	else
+		ko "not all sessions Established after 60 s"
+	fi
+	check "BFD up on the 4 sessions" wait_until 30 all_bfd up "${MW_PEERS_W1[@]}" "${MW_PEERS_W2[@]}"
+	check "carrier up on w1-paris, w1-lyon, w2-paris, w2-lyon" carriers up w1-paris w1-lyon w2-paris w2-lyon
+	check "WAN 1 preferred: paris -> lyon over paris-w1 (AS-path prepend on WAN 2)" wait_until 30 paris_via 1
+	check "WAN 1 preferred: hub -> lyon over w1-lyon (local-preference 200)" wait_until 30 hub_via 1
+	check "ping paris 192.168.1.1 -> lyon 192.168.2.1" ping_mw
+
+	echo "b. WAN 1 down (its bridge stops forwarding, the hub's link stays up)"
+	start=$(now)
+	ip -n wan1 link set br0 down
+	observe "$start" 15 w1_bfd_down w1_bgp_down paris_via_w2 hub_via_w2 w1_carrier_down
+	within w1_bfd_down 2.5 "BFD down on both WAN 1 sessions"
+	within w1_bgp_down 3 "BGP down on both WAN 1 sessions"
+	within paris_via_w2 3.5 "paris -> lyon switched to WAN 2"
+	within hub_via_w2 3.5 "hub -> lyon switched to WAN 2"
+	within w1_carrier_down "$(awk -v d="$DEAD_TIMEOUT" 'BEGIN { print d + 2.5 }')" \
+		"w1-paris and w1-lyon lost carrier (DeadTimeout $DEAD_TIMEOUT s)"
+	check "WAN 2 sessions still Established" all_up "${MW_PEERS_W2[@]}"
+	check "w2-paris and w2-lyon keep their carrier" carriers up w2-paris w2-lyon
+	check "ping paris -> lyon over WAN 2" ping_mw
+
+	echo "c. WAN 1 back"
+	start=$(now)
+	ip -n wan1 link set br0 up
+	observe "$start" 60 w1_carrier_up w1_bfd_up w1_bgp_up paris_via_w1 hub_via_w1
+	within w1_carrier_up 5 "w1-paris and w1-lyon got carrier back"
+	within w1_bfd_up 60 "BFD up on both WAN 1 sessions"
+	within w1_bgp_up 60 "BGP Established on both WAN 1 sessions"
+	within paris_via_w1 60 "paris -> lyon back on WAN 1 (preferred)"
+	within hub_via_w1 60 "hub -> lyon back on WAN 1 (preferred)"
+	check "4 sessions Established" all_up "${MW_PEERS_W1[@]}" "${MW_PEERS_W2[@]}"
+	check "ping paris -> lyon again" wait_until 10 ping_mw
+
+	"$here/teardown.sh"
+}
+
 for s in "${scenarios[@]}"; do
-	run_scenario "$s"
+	if [[ $s == multiwan ]]; then
+		run_multiwan
+	else
+		run_scenario "$s"
+	fi
 done
 
 echo
