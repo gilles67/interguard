@@ -1,0 +1,114 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+#
+# Copyright (C) 2026 gilles67.
+#
+# Usage: tests/package/install-deb.sh [PACKAGE.deb]
+#
+# Installs the InterGuard .deb in a Debian container that runs systemd, then
+# checks what an administrator would see: the binary and its version, the
+# unit (systemctl cat), the files in /etc/interguard, that nothing was
+# started, that a hub starts and stops, and that removal and purge clean up.
+#
+# Needs podman (rootless is fine) or docker. Build the package first with
+# `make package`; by default the amd64 .deb in dist/ is used. The image is
+# Debian 13 (trixie); set IMAGE to try another one, e.g. debian:bookworm-slim.
+
+set -eu
+
+REPO_DIR=$(cd "$(dirname "$0")/../.." && pwd)
+DEB=${1:-$(ls "$REPO_DIR"/dist/interguard_*_amd64.deb 2>/dev/null | head -n1)}
+IMAGE=${IMAGE:-docker.io/library/debian:trixie-slim}
+ENGINE=${ENGINE:-$(command -v podman || command -v docker || true)}
+TAG=interguard-pkgtest:$(basename "$IMAGE" | tr ':' '-')
+NAME=interguard-pkgtest-$$
+
+[[ -n $ENGINE ]] || { echo "error: podman or docker is needed" >&2; exit 1; }
+[[ -f ${DEB:-} ]] || { echo "error: no .deb found; run make package first" >&2; exit 1; }
+
+OUT=$(mktemp)
+ok=0
+failed=0
+check() { # check DESCRIPTION COMMAND...
+	local desc=$1
+	shift
+	if "$@" >"$OUT" 2>&1; then
+		echo "  [OK]     $desc"
+		ok=$((ok + 1))
+	else
+		echo "  [ÉCHEC]  $desc"
+		sed 's/^/           /' "$OUT"
+		failed=$((failed + 1))
+	fi
+}
+in_ct() { "$ENGINE" exec "$NAME" "$@"; }
+in_sh() { "$ENGINE" exec "$NAME" sh -c "$1"; }
+
+echo "Building the test image from $IMAGE (systemd, iproute2, wireguard-tools)..."
+"$ENGINE" build -q -t "$TAG" -f - "$REPO_DIR/tests/package" >/dev/null <<EOT
+FROM $IMAGE
+ENV DEBIAN_FRONTEND=noninteractive
+# Package lists are kept: apt must find the package's dependencies.
+RUN apt-get update && apt-get install -y -q --no-install-recommends systemd systemd-sysv dbus wireguard-tools
+CMD ["/sbin/init"]
+EOT
+
+echo "Starting a container with systemd..."
+# NET_ADMIN and /dev/net/tun let the hub create its interfaces in the
+# container's own network namespace.
+"$ENGINE" run -d --name "$NAME" --cap-add NET_ADMIN --device /dev/net/tun \
+	-v "$DEB:/tmp/interguard.deb:ro" "$TAG" >/dev/null
+trap '"$ENGINE" rm -f "$NAME" >/dev/null 2>&1 || true; rm -f "$OUT"' EXIT
+for _ in $(seq 30); do
+	state=$(in_ct systemctl is-system-running 2>/dev/null || true)
+	[[ $state == running || $state == degraded ]] && break
+	sleep 1
+done
+
+echo "Installing $(basename "$DEB")..."
+had_iproute=$(in_sh 'dpkg -s iproute2 >/dev/null 2>&1 && echo yes || echo no')
+in_ct apt-get install -y -q /tmp/interguard.deb >"$OUT" 2>&1 ||
+	{ cat "$OUT"; exit 1; }
+
+echo "Checks:"
+check "iproute2 was pulled in as a dependency (before: $had_iproute)" in_ct dpkg -s iproute2
+check "interguard version" in_ct interguard version
+in_ct interguard version | sed 's/^/           /'
+check "the binary is static" in_sh '! ldd /usr/bin/interguard'
+check "systemctl cat interguard@" in_ct systemctl cat interguard@.service
+in_ct systemctl cat interguard@.service | sed -n '1,3p' | sed 's/^/           /'
+check "the unit passes systemd-analyze verify" in_ct systemd-analyze verify /usr/lib/systemd/system/interguard@.service
+check "/etc/interguard is mode 700" in_sh '[ "$(stat -c %a /etc/interguard)" = 700 ]'
+check "examples installed in /etc/interguard" in_sh 'ls /etc/interguard/hub.conf.example /etc/interguard/hub.env.example'
+check "examples are conffiles" in_sh 'dpkg-query -W -f "\${Conffiles}" interguard | grep -q hub.conf.example'
+# The slim images do not unpack /usr/share/doc (dpkg path-exclude) except
+# copyright files: check the package's file list for the rest.
+check "copyright installed, NOTICE in the package" in_sh \
+	'ls /usr/share/doc/interguard/copyright && dpkg -L interguard | grep -qx /usr/share/doc/interguard/NOTICE'
+check "no hub was started by the install" in_sh '[ -z "$(systemctl list-units --plain --no-legend "interguard@*")" ]'
+
+# A real hub, from the packaged example with fresh keys, without a WAN VRF.
+in_sh 'cd /etc/interguard && sed -e "s|<hub private key>|$(wg genkey)|" \
+	-e "s|<public key of the paris site>|$(wg genkey | wg pubkey)|" hub.conf.example >test.conf && chmod 600 test.conf'
+check "interguard check on the example" in_ct interguard check /etc/interguard/test.conf
+check "systemctl enable --now interguard@test" in_ct systemctl enable --now interguard@test
+sleep 2
+check "interguard@test is active" in_ct systemctl is-active interguard@test
+check "interface w1-paris created" in_ct ip link show w1-paris
+check "interguard status test" in_ct interguard status test
+in_ct interguard status test | sed 's/^/           /'
+check "journalctl shows the hub's log" in_sh 'journalctl -u interguard@test --no-pager | grep -q "UDP port"'
+check "systemctl stop removes the interface" in_sh 'systemctl stop interguard@test && ! ip link show w1-paris'
+
+# Upgrade path: reinstalling the same package must not start anything.
+in_ct systemctl start interguard@test
+check "reinstall keeps the running hub, says to restart it" in_sh \
+	'apt-get install -y -q --reinstall /tmp/interguard.deb 2>&1 | grep -q "systemctl restart interguard@test.service" && systemctl is-active interguard@test'
+
+check "apt remove stops the hubs" in_sh 'apt-get remove -y -q interguard >/dev/null 2>&1 && ! systemctl is-active interguard@test && ! ip link show w1-paris'
+check "apt remove keeps the config" in_sh 'ls /etc/interguard/test.conf /etc/interguard/hub.conf.example'
+check "apt purge removes the enable links" in_sh 'apt-get purge -y -q interguard >/dev/null 2>&1 && ! ls /etc/systemd/system/multi-user.target.wants/interguard@* 2>/dev/null'
+
+echo
+echo "$ok OK, $failed ÉCHEC."
+[[ $failed -eq 0 ]]
