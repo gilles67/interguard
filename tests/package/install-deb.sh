@@ -25,6 +25,7 @@ NAME=interguard-pkgtest-$$
 
 [[ -n $ENGINE ]] || { echo "error: podman or docker is needed" >&2; exit 1; }
 [[ -f ${DEB:-} ]] || { echo "error: no .deb found; run make package first" >&2; exit 1; }
+DEB=$(realpath "$DEB") # podman and docker take a relative path for a volume name
 
 OUT=$(mktemp)
 ok=0
