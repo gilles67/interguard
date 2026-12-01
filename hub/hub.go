@@ -44,6 +44,9 @@ func Start(cfg *config.Config, opts Options) (*Hub, error) {
 		infof = logger.Verbosef
 	}
 
+	if err := checkFreeNames(cfg); err != nil {
+		return nil, err
+	}
 	uapi, err := uapiConfig(cfg, net.ResolveUDPAddr)
 	if err != nil {
 		return nil, err

@@ -162,8 +162,30 @@ func TestStartNameTaken(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer netlink.LinkDel(dummy)
-	if _, err := startTestHub(t, integrationConfig); err == nil || !strings.Contains(err.Error(), "interface t-b") {
+	if _, err := startTestHub(t, integrationConfig); err == nil ||
+		!strings.Contains(err.Error(), "interface t-b (dummy) already exists: another hub may use the same Prefix") {
 		t.Fatalf("error = %v, want an error for t-b", err)
 	}
-	waitGone(t, "t-a")
+	// Checked before anything is created.
+	if _, err := netlink.LinkByName("t-a"); err == nil {
+		t.Error("t-a was created")
+	}
+}
+
+func TestStartLeftoverTUN(t *testing.T) {
+	needRoot(t)
+	addVRF(t)
+	// Persistent TUNs, as a crashed tool might leave: TUNSETIFF would attach
+	// to them instead of failing, so they must be refused up front.
+	for _, name := range []string{"t-a", "t-b"} {
+		tuntap := &netlink.Tuntap{LinkAttrs: netlink.LinkAttrs{Name: name}, Mode: netlink.TUNTAP_MODE_TUN}
+		if err := netlink.LinkAdd(tuntap); err != nil {
+			t.Fatal(err)
+		}
+		defer netlink.LinkDel(tuntap)
+	}
+	if _, err := startTestHub(t, integrationConfig); err == nil ||
+		!strings.Contains(err.Error(), "interfaces t-a (tuntap), t-b (tuntap) already exist") {
+		t.Fatalf("error = %v, want both names refused", err)
+	}
 }
