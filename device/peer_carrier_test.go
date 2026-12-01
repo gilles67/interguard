@@ -135,11 +135,11 @@ func TestCarrierSessionExpired(t *testing.T) {
 	transit(t, h.hubTUNs[0], h.remoteTUNs[0], tuntest.Ping(remoteIP, hubIP))
 	expectCarrier(t, h, 0, true, "handshake completed")
 
-	// Age the session past RejectAfterTime.
+	// Expire the session as upstream does when keys change: its nonces are
+	// used up (RejectAfterMessages). Keypair fields other than atomics must
+	// not be written once the keypair is in use.
 	p := h.hubPeers[0]
-	p.keypairs.Lock()
-	p.keypairs.current.created = time.Now().Add(-RejectAfterTime)
-	p.keypairs.Unlock()
+	p.ExpireCurrentKeypairs()
 	p.kickCarrier()
 	expectCarrier(t, h, 0, false, "session expired")
 }
