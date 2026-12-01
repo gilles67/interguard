@@ -54,7 +54,15 @@ Landed so far:
 - `device/peer_carrier.go`: carrier of each peer TUN (`TUNSETCARRIER`, `tun/carrier_linux.go`)
   follows the session and `DeadTimeout`; changes are logged as `INFO:` lines. UAPI get adds
   `interface_name`, `carrier`, `carrier_reason`.
-- `interguard status [HUB-NAME...]` (`status.go`): per-peer state from the UAPI socket.
+- `interguard status [HUB-NAME...]` (`status.go`): per-peer state from the UAPI socket, and
+  each hub's WAN VRF (`vrfident.go`, from the hub process's cgroup).
+- Multi-WAN: one process per hub, run with `ip vrf exec` by
+  `contrib/systemd/interguard@.service` (`WAN_VRF` in `/etc/interguard/HUB.env`); a lock per
+  hub (`hublock.go`, `/run/interguard/HUB.lock`); a hub refuses taken interface names
+  (`hub/netlink_linux.go`). Example: `examples/multi-wan/`. wireguard-go's sockets keep the
+  VRF binding of `ip vrf exec` unchanged (`conn/vrf_linux_integration_test.go`).
+- `conn/bindtodevice_bench.go`, build tag `interguard_bench` only: stands in for `ip vrf exec`
+  in the BGP bench without real root. Never in production builds.
 
 Not done yet: UAPI set extension keys, `igctl`.
 
@@ -135,9 +143,9 @@ Tests that need root (real interfaces). As a normal user they run in a user name
 nothing on the host changes:
 
 ```sh
-unshare -Urn go test -tags integration ./hub ./tun   # netlink, TUNSETCARRIER
+unshare -Urn go test -tags integration ./hub ./tun ./conn   # netlink, TUNSETCARRIER, VRF sockets
 tests/hub-netns.sh                             # hub + 2 wireguard-go peers in netns
-tests/bgp/run.sh                               # BGP/BFD failover bench with FRR
+tests/bgp/run.sh                               # BGP/BFD failover bench with FRR, incl. multi-WAN
 go test -race ./...                            # needs gcc (cgo)
 ```
 
@@ -154,3 +162,4 @@ Note: on the dev machine `app0`, Go is installed in `~/.local/go` (PATH set in
 - [`docs/design.md`](docs/design.md): design, rationale and implementation plan.
 - [`docs/configuration.md`](docs/configuration.md): config file and UAPI keys (draft).
 - [`docs/testing.md`](docs/testing.md): test levels, the FRR BGP bench (`tests/bgp/`).
+- [`docs/multi-wan.md`](docs/multi-wan.md): one hub per WAN VRF, systemd, WAN preference.

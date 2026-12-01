@@ -89,8 +89,13 @@ The underlay VRF is not a config key: it is chosen at launch time.
 to use another directory), creates one interface per peer, sets its MTU, VRF and addresses,
 and brings it up. The UAPI socket is named `HUB-NAME`, so `wg show wan1` lists the hub's
 peers, endpoints and handshakes. Stopping the daemon (SIGTERM) deletes its interfaces; so
-does removing a peer with `wg set wan1 peer KEY remove`. Use `-f` to stay in the foreground
-(for systemd).
+does removing a peer with `wg set wan1 peer KEY remove`. Use `-f` to stay in the foreground.
+
+Each hub holds `/run/interguard/HUB-NAME.lock` while it runs (`INTERGUARD_RUN_DIR` changes
+the directory): starting the same hub twice fails with a clear message. A hub also refuses
+to start if one of its interface names already exists. To run hubs with systemd,
+`contrib/systemd/interguard@.service` starts `interguard@wan1` with `ip vrf exec` when
+`/etc/interguard/wan1.env` sets `WAN_VRF`; see [multi-wan.md](multi-wan.md).
 
 Linux also gives each interface a random IPv6 link-local address of its own, next to the
 `Address` ones.

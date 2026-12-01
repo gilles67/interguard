@@ -65,12 +65,27 @@ host changes. As root, they also work and still stay isolated.
 - Scenario `vrf`: on the hub, `ig-site1` and `ig-site2` are enslaved to VRF `vrf-core` by
   InterGuard (`VRF = vrf-core` in the hub config), and BGP runs in that VRF
   (`frr/hub-vrf/frr.conf`). The sites are unchanged.
+- Scenario `multiwan`: the setup of [`examples/multi-wan/`](../examples/multi-wan/) and
+  [multi-wan.md](multi-wan.md), built by `setup-multiwan.sh`. Two WAN namespaces (`wan1`,
+  `wan2`, bridges 100.64.1.0/24 and 100.64.2.0/24); a `hub` with `vrf-wan1`, `vrf-wan2` and
+  `vrf-core`, running hubs `wan1` and `wan2` on the same port, one per WAN VRF; sites `paris`
+  and `lyon` with one standard wireguard-go per hub. FRR loads
+  `examples/multi-wan/frr-*.conf` as they are, so the examples stay tested. The hub's
+  default VRF has no route to the WANs: tunnels only come up if each hub's socket is bound to
+  its WAN VRF.
+
+  As real root, the hubs start with `ip vrf exec`. Without it (user namespace), `ip vrf
+  exec` cannot work: its cgroup BPF program needs real root. The bench then uses its own
+  build of interguard (build tag `interguard_bench`, `conn/bindtodevice_bench.go`), which
+  binds the sockets with `SO_BINDTODEVICE` when `INTERGUARD_BENCH_BIND_DEVICE` is set: the
+  same effect on the socket. Run `sudo tests/bgp/run.sh --scenario multiwan` to test
+  `ip vrf exec` itself.
 
 ### Running it
 
 ```sh
-tests/bgp/run.sh                     # both scenarios, about 1 minute
-tests/bgp/run.sh --scenario vrf      # one scenario: default, vrf or all
+tests/bgp/run.sh                     # every scenario, about 2 minutes
+tests/bgp/run.sh --scenario vrf      # one scenario: default, vrf, multiwan or all
 tests/bgp/run.sh --shell             # build the bench and open a shell in it
 ```
 
@@ -114,6 +129,19 @@ For each scenario:
 - **d.** site1's wireguard-go is restarted: carrier (<= 5 s), BFD, BGP, routes (<= 60 s)
   and the ping come back.
 
+For `multiwan`, run.sh checks:
+
+- **0.** Each hub listens on 51820 in its WAN VRF (`ss` shows `%vrf-wan1`, `%vrf-wan2`),
+  `interguard status` shows both WAN VRFs, and the hub's default VRF has no route to the WANs.
+- **a.** The 4 sessions (2 sites x 2 WANs) are `Established` with BFD and carrier up, WAN 1
+  is preferred in both directions (paris -> lyon over `paris-w1`, AS-path prepend; hub ->
+  lyon over `w1-lyon`, local-preference), and paris pings lyon.
+- **b.** WAN 1 fails upstream (its bridge goes down, the hub's link stays up): BFD and BGP
+  down on both WAN 1 sessions (<= 2.5 s, <= 3 s), traffic on WAN 2 in both directions
+  (<= 3.5 s), `w1-` interfaces without carrier (<= DeadTimeout + 2.5 s), WAN 2 untouched,
+  ping over WAN 2.
+- **c.** WAN 1 returns: carrier (<= 5 s), BFD, BGP and the preferred WAN 1 path come back.
+
 ### Reading the results
 
 Each check prints `[OK]` or `[ÉCHEC]` (failure), with the measured time when there is one:
@@ -127,7 +155,7 @@ c. site1 down (wireguard-go killed)
   [OK]     192.168.1.0/24 gone from site2 after 0.9 s (expected <= 3.5 s)
   [OK]     ig-site1 lost carrier (DeadTimeout 3 s) after 3.8 s (expected <= 5.5 s)
 ...
-38 OK, 0 ÉCHEC. Logs: /tmp/interguard-bgp-logs
+62 OK, 0 ÉCHEC. Logs: /tmp/interguard-bgp-logs
 ```
 
 The exit code is 0 only if every check passed.

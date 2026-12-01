@@ -130,8 +130,9 @@ uplink fails.
    FRR running BGP on each interface, failover when one WAN goes down. **Partly done**:
    `tests/hub-netns.sh` (one hub, two wireguard-go peers, ping, VRF, source filter, peer
    removal) and `tests/bgp/` (one hub, two FRR sites, eBGP + BFD, failover when a site
-   goes down, also with the peer interfaces in a VRF; see [testing.md](testing.md)). Still
-   to do: two hubs in two WAN VRFs, and failover between WANs.
+   goes down, also with the peer interfaces in a VRF), and the `multiwan` scenario: two hubs
+   in two WAN VRFs, two sites over both WANs, failover from WAN 1 to WAN 2 and back; see
+   [testing.md](testing.md) and [multi-wan.md](multi-wan.md). **Done.**
 
 ## Caveats
 
@@ -154,4 +155,5 @@ uplink fails.
    per-peer trie.
 4. One process per hub is assumed (one systemd unit per WAN, each wrapped in
    `ip vrf exec`). Several hubs in one process would need per-socket VRF binding
-   and is out of scope for v1.
+   and is out of scope for v1. Implemented that way: `interguard@.service`, one lock per
+   hub, see [multi-wan.md](multi-wan.md).

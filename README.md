@@ -30,7 +30,9 @@ The wire protocol is unchanged: remote peers run standard WireGuard.
 
 On a router with several Internet uplinks, each in its own VRF, run one hub per
 WAN, started inside that WAN's VRF (`ip vrf exec vrf-wan1 interguard wan1`). A per-hub `Prefix` keeps interface
-names apart (`w1-paris`, `w2-paris`), and BGP sees one session per site per uplink.
+names apart (`w1-paris`, `w2-paris`), and BGP sees one session per site per uplink. See
+[docs/multi-wan.md](docs/multi-wan.md) and [examples/multi-wan](examples/multi-wan/), and run the hubs
+with the systemd template `contrib/systemd/interguard@.service`.
 
 ## Example
 
