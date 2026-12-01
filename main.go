@@ -139,6 +139,12 @@ func main() {
 	// errors after the config check only show up in its log.
 
 	if !foreground {
+		// fail early, with a clear message, if the hub is already running
+		if err := checkHubNotRunning(hubName); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(ExitSetupFailed)
+		}
+
 		env := os.Environ()
 		env = append(env, fmt.Sprintf("%s=1", ENV_WG_PROCESS_FOREGROUND))
 		files := [3]*os.File{}
@@ -171,6 +177,14 @@ func main() {
 		process.Release()
 		return
 	}
+
+	// one process per hub: hold its lock until exit
+	lock, err := lockHub(hubName)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(ExitSetupFailed)
+	}
+	defer lock.Close()
 
 	logger := device.NewLogger(
 		logLevel,
