@@ -1,12 +1,17 @@
 # InterGuard
 
+[![CI](https://github.com/gilles67/interguard/actions/workflows/ci.yml/badge.svg)](https://github.com/gilles67/interguard/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/gilles67/interguard?include_prereleases&sort=semver)](https://github.com/gilles67/interguard/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 A fork of [wireguard-go](https://git.zx2c4.com/wireguard-go) with **one network interface
 per peer on a single UDP port**. No AllowedIPs filtering, VRF-ready, built for BGP and
 dynamic routing.
 
-> Status: early development, not ready for production. A hub with one interface per peer
-> runs, with carrier following the tunnel state, and is tested against standard wireguard-go
-> peers; `igctl` is still missing. See [docs/design.md](docs/design.md).
+> Status: first release, 0.1.0. A hub with one interface per peer runs under systemd, with
+> carrier following the tunnel state, one hub per WAN uplink, and is tested against
+> standard WireGuard peers with FRR (BGP, BFD). Interfaces are set up from the config file
+> only: `igctl` and live changes are not there yet. See the [CHANGELOG](CHANGELOG.md).
 
 ## Why
 
@@ -34,30 +39,57 @@ names apart (`w1-paris`, `w2-paris`), and BGP sees one session per site per upli
 [docs/multi-wan.md](docs/multi-wan.md) and [examples/multi-wan](examples/multi-wan/), and run the hubs
 with the systemd template `contrib/systemd/interguard@.service`.
 
-## Example
+## Quick start
+
+On Debian or Ubuntu (amd64 or arm64), from the
+[releases page](https://github.com/gilles67/interguard/releases):
+
+```sh
+apt install ./interguard_0.1.0_amd64.deb      # also installs iproute2
+interguard version
+```
+
+Write `/etc/interguard/wan1.conf`, a hub with one remote site (keys from `wg genkey` /
+`wg pubkey`):
 
 ```ini
 [Hub]
-PrivateKey = ...
+PrivateKey = <hub private key>
 ListenPort = 51820
 Prefix = w1-
 
 [Peer]
-PublicKey = ...
+PublicKey = <public key of the paris site>
 Endpoint = 203.0.113.10:51820
-Interface = paris          # creates w1-paris
-Address = 169.254.10.1/30, fe80::1/64
-VRF = vrf-core
-
-[Peer]
-PublicKey = ...
-Endpoint = 198.51.100.20:51820
-Interface = lyon           # creates w1-lyon
-Address = 169.254.11.1/30, fe80::1/64
-VRF = vrf-core
+PersistentKeepalive = 25
+Interface = paris          # creates interface w1-paris
+Address = 10.255.1.0/31
 ```
 
-See [docs/configuration.md](docs/configuration.md) (draft) for the full multi-WAN example.
+Check it, start it, watch it:
+
+```sh
+interguard check /etc/interguard/wan1.conf
+systemctl enable --now interguard@wan1
+interguard status wan1
+journalctl -u interguard@wan1 -f
+```
+
+The site runs a standard WireGuard interface with the hub as its only peer and
+`AllowedIPs = 0.0.0.0/0, ::/0`. Installation from the .rpm or the tarball, logs, upgrades
+and troubleshooting are in [docs/operations.md](docs/operations.md).
+
+## Documentation
+
+| Document | For |
+| --- | --- |
+| [docs/operations.md](docs/operations.md) | installing, running, upgrading, troubleshooting |
+| [docs/configuration.md](docs/configuration.md) | every config key, carrier and `DeadTimeout` |
+| [docs/multi-wan.md](docs/multi-wan.md) | one hub per WAN uplink, VRFs, WAN preference in BGP |
+| [docs/design.md](docs/design.md) | how it works inside, what changed from wireguard-go |
+| [docs/testing.md](docs/testing.md) | tests, the FRR BGP bench, CI |
+| [examples/](examples/) | a commented hub, and a complete two-WAN router with FRR |
+| [CHANGELOG.md](CHANGELOG.md) | what changed in each version |
 
 ## Platform
 
@@ -65,8 +97,8 @@ Linux, kernel 5.0 or newer.
 
 ## License and trademark
 
-MIT, see [LICENSE](LICENSE). InterGuard is derived from wireguard-go, Copyright (C) WireGuard
-LLC, also MIT licensed.
+MIT, see [LICENSE](LICENSE) and [NOTICE](NOTICE). InterGuard is derived from wireguard-go,
+Copyright (C) WireGuard LLC, also MIT licensed.
 
 InterGuard is an independent project and is not affiliated with or endorsed by the
 WireGuard project. "WireGuard" is a registered trademark of Jason A. Donenfeld.

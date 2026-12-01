@@ -1,6 +1,6 @@
 # Testing InterGuard
 
-InterGuard has four levels of tests, from the cheapest to the most complete.
+InterGuard has several levels of tests, from the cheapest to the most complete.
 
 | Level | Command | Needs |
 | --- | --- | --- |
@@ -9,8 +9,10 @@ InterGuard has four levels of tests, from the cheapest to the most complete.
 | Kernel integration (TUN, netlink, carrier) | `unshare -Urn go test -tags integration ./hub ./tun` | Go, user namespaces |
 | Tunnels in network namespaces | `tests/hub-netns.sh` | Go, wg, user namespaces |
 | BGP bench with FRR | `tests/bgp/run.sh` | Go, wg, FRR, user namespaces |
+| Lint | `make lint` | Go, staticcheck |
+| Package install | `make package && tests/package/install-deb.sh` | goreleaser, podman or docker |
 
-None of them needs `sudo` when user namespaces are enabled (the default on Debian): the
+None of the test scripts needs `sudo` when user namespaces are enabled (the default on Debian): the
 scripts re-execute themselves in a user namespace in which they are root, so nothing on the
 host changes. As root, they also work and still stay isolated.
 
@@ -208,10 +210,67 @@ tests/bgp/setup.sh [--vrf]     # in that shell
 tests/bgp/teardown.sh
 ```
 
-### Troubleshooting
+### Troubleshooting (bench)
 
 - `FRR bgpd not found in /usr/lib/frr`: install FRR (see prerequisites), or set `FRR_LIB`.
 - `unshare: unshare failed: Operation not permitted`: user namespaces are disabled; run as
   root, or enable them (`sysctl kernel.unprivileged_userns_clone=1` on older Debian).
 - A check fails: look at the logs listed above, or rerun with `--shell` and inspect with
   `vtysh` and `interguard status`.
+
+## Lint
+
+`make lint` checks that every file is formatted with `gofmt`, then runs `go vet` and
+[staticcheck](https://staticcheck.dev), with and without the `integration` build tag. Install
+staticcheck with `go install honnef.co/go/tools/cmd/staticcheck@latest` (it lands in
+`~/go/bin`, which must be in `PATH`).
+
+A few staticcheck checks are turned off in `device/` and `conn/` only
+(`device/staticcheck.conf`, `conn/staticcheck.conf`): they report code inherited from
+wireguard-go that we keep as upstream has it. Our own packages get every check.
+
+## Package install test
+
+`tests/package/install-deb.sh` installs the `.deb` built by `make package` in a Debian 13
+container that runs systemd (podman, rootless is fine, or docker), and checks what an
+administrator sees:
+
+- `iproute2` comes with the package, `interguard version` works, the binary is static;
+- `systemctl cat interguard@` and `systemd-analyze verify` on the unit;
+- `/etc/interguard` is mode 700 with the examples as conffiles, and nothing started;
+- a hub made from the packaged example starts with `systemctl enable --now`, creates its
+  interface, answers `interguard status`, logs to the journal, and removes its interface on
+  stop (without a WAN VRF: `ip vrf exec` cannot run in a container);
+- reinstalling leaves the hub running and prints the restart command; `apt remove` stops
+  it and keeps the config; `apt purge` removes its enable link.
+
+`IMAGE=debian:bookworm-slim tests/package/install-deb.sh` tries another release.
+
+## Continuous integration
+
+GitHub Actions, in `.github/workflows/`:
+
+| Workflow | When | What |
+| --- | --- | --- |
+| `ci.yml` | every push to `main`, every pull request | static builds (amd64, arm64), `go test`, `go test -race`, `make lint`, and a goreleaser snapshot whose packages are kept for 7 days |
+| `release.yml` | a `v*` tag is pushed | the release build, published as a **draft** GitHub Release (see below) |
+| `tests.yml` | by hand: Actions > Root tests > Run workflow | as root: integration tests, `tests/hub-netns.sh`, the BGP bench (with the real `ip vrf exec`), and the package install test; bench logs are kept as an artifact |
+
+The root tests are not run on every push: they need `sudo`, FRR from deb.frrouting.org,
+and a few minutes.
+
+### Making a release
+
+1. Move the `[Unreleased]` entries of `CHANGELOG.md` into a new section
+   `## [X.Y.Z] - YYYY-MM-DD`, update the links at the bottom, and commit.
+2. Tag and push the tag (only that tag: `git push --tags` would also push the tags
+   inherited from wireguard-go):
+
+   ```sh
+   git tag -a vX.Y.Z -m "InterGuard vX.Y.Z"
+   git push origin main vX.Y.Z
+   ```
+
+3. `release.yml` builds the binaries, packages and `interguard_X.Y.Z_SHA256SUMS`, and
+   creates a draft release whose text is the changelog section. Check it on GitHub, then
+   click *Publish release*.

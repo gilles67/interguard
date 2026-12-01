@@ -64,6 +64,13 @@ Landed so far:
 - `conn/bindtodevice_bench.go`, build tag `interguard_bench` only: stands in for `ip vrf exec`
   in the BGP bench without real root. Never in production builds.
 
+- Release tooling (0.1.0): `version.go` (Version, Commit, Date set by `-ldflags`;
+  `interguard version`), the `Makefile` (build, test, lint, dist, package, install),
+  `.goreleaser.yaml` (static linux/amd64+arm64, .deb/.rpm with `contrib/packaging/`
+  scripts and examples, SHA256SUMS), `NOTICE`, `CHANGELOG.md` (Keep a Changelog), GitHub
+  Actions in `.github/workflows/` (`ci.yml`, `release.yml` with draft releases, manual
+  `tests.yml` for root tests), `tests/package/install-deb.sh`.
+
 Not done yet: UAPI set extension keys, `igctl`.
 
 To pull upstream fixes: `git fetch upstream && git merge upstream/master`, then rewrite any
@@ -133,9 +140,10 @@ What InterGuard changes:
 ## Commands
 
 ```sh
-make                 # build ./interguard
+make                 # build ./interguard (static, version from git describe)
 go test ./...        # unit tests
-go vet ./...
+make lint            # gofmt, go vet, staticcheck
+make package         # .deb/.rpm/tarballs in dist/ (goreleaser snapshot)
 ./interguard check examples/wan1.conf
 ```
 
@@ -151,7 +159,12 @@ go test -race ./...                            # needs gcc (cgo)
 
 See [`docs/testing.md`](docs/testing.md) for prerequisites and how to read the results.
 
-Known upstream `go vet` warning (copylocks in `device/pools_test.go`), not ours.
+`make lint` must stay clean: CI runs it. Checks that only fire on inherited upstream code
+are turned off per directory (`device/staticcheck.conf`, `conn/staticcheck.conf`).
+
+Releases: add the changes to `CHANGELOG.md` under `[Unreleased]` as they land. Never push
+`--tags` (upstream wireguard-go tags are in the local repo); push only `v*` tags. See
+`docs/testing.md`, "Making a release".
 
 Note: on the dev machine `app0`, Go is installed in `~/.local/go` (PATH set in
 `~/.profile`).
@@ -163,3 +176,6 @@ Note: on the dev machine `app0`, Go is installed in `~/.local/go` (PATH set in
 - [`docs/configuration.md`](docs/configuration.md): config file and UAPI keys (draft).
 - [`docs/testing.md`](docs/testing.md): test levels, the FRR BGP bench (`tests/bgp/`).
 - [`docs/multi-wan.md`](docs/multi-wan.md): one hub per WAN VRF, systemd, WAN preference.
+- [`docs/operations.md`](docs/operations.md): install, first config, systemd, logs, status,
+  upgrade, uninstall, troubleshooting.
+- [`CHANGELOG.md`](CHANGELOG.md), [`NOTICE`](NOTICE).

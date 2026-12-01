@@ -133,6 +133,8 @@ uplink fails.
    goes down, also with the peer interfaces in a VRF), and the `multiwan` scenario: two hubs
    in two WAN VRFs, two sites over both WANs, failover from WAN 1 to WAN 2 and back; see
    [testing.md](testing.md) and [multi-wan.md](multi-wan.md). **Done.**
+8. Packaging and first release (0.1.0): static binaries, .deb/.rpm, systemd unit, CI and
+   draft releases on GitHub. **Done** ([operations.md](operations.md)).
 
 ## Caveats
 
