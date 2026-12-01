@@ -55,6 +55,10 @@ nfpms:
     bindir: /usr/bin
     dependencies:
       - iproute2 # ip vrf exec, used by interguard@.service
+    # Not needed to run, but used to generate keys (wg genkey) and inspect
+    # hubs (wg show).
+    suggests:
+      - wireguard-tools
     overrides:
       rpm:
         dependencies:
