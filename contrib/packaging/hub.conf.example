@@ -1,0 +1,62 @@
+# InterGuard hub: example configuration.
+#
+# One file per hub, named after the hub: /etc/interguard/HUB.conf (HUB is
+# usually the WAN uplink, e.g. wan1). To start from this example:
+#
+#     cp /etc/interguard/hub.conf.example /etc/interguard/wan1.conf
+#     chmod 600 /etc/interguard/wan1.conf
+#     # replace the <...> placeholders (keys from `wg genkey`, see below)
+#     interguard check /etc/interguard/wan1.conf
+#     systemctl enable --now interguard@wan1
+#
+# Every key is described in docs/configuration.md; the full walk-through is
+# in docs/operations.md. Lines starting with # are comments.
+
+[Hub]
+# Private key shared by every peer of this hub. Generate it with
+#     wg genkey | tee wan1.key | wg pubkey > wan1.pub
+# (wg is in the wireguard-tools package) and give wan1.pub to the sites.
+PrivateKey = <hub private key>
+
+# UDP port the remote sites send to. Several hubs may use the same port if
+# each runs in its own WAN VRF (WAN_VRF in /etc/interguard/HUB.env).
+ListenPort = 51820
+
+# Prepended to each peer's Interface: Prefix w1- and Interface paris give an
+# interface named w1-paris. Use a different prefix per hub. Interface names
+# are limited to 15 characters in total.
+Prefix = w1-
+
+# One [Peer] section per remote site. Each one gets its own interface.
+[Peer]
+# Public key of the remote site (its `wg pubkey`).
+PublicKey = <public key of the paris site>
+
+# Optional: where to reach the site. Without it, the hub waits for the site
+# to connect first.
+Endpoint = 203.0.113.10:51820
+
+# Seconds between keepalives. Recommended: with it, the interface loses
+# carrier when the site goes silent (after PersistentKeepalive x 3 + 5 s, or
+# DeadTimeout), so routing reacts. Use the same value on the site.
+PersistentKeepalive = 25
+
+# Interface name, after the Prefix: here w1-paris.
+Interface = paris
+
+# Addresses of the hub's end of the tunnel, comma separated.
+Address = 10.255.1.0/31
+
+# Optional: put the interface in this VRF (where BGP runs). The VRF must
+# already exist (ip link add vrf-core type vrf table 100).
+#VRF = vrf-core
+
+# Optional, default 1420.
+#MTU = 1420
+
+# Optional source filter: accept from this site only packets whose source is
+# in these networks. Without it, any source is accepted (what BGP needs).
+#AllowedIPs = 10.255.1.1/32, 192.168.1.0/24
+
+# The site's side is a standard WireGuard interface with
+# AllowedIPs = 0.0.0.0/0, ::/0 for this hub (see examples/multi-wan/).
