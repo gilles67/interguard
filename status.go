@@ -25,11 +25,13 @@ import (
 
 	"github.com/gilles67/interguard/config"
 	"github.com/gilles67/interguard/ipc"
+	"golang.org/x/sys/unix"
 )
 
 // hubStatus is what a hub reports through UAPI get.
 type hubStatus struct {
 	name       string
+	vrf        string // WAN VRF of the hub's process, "" for the default VRF
 	publicKey  string // base64, empty if no private key
 	listenPort int
 	peers      []peerStatus
@@ -113,7 +115,33 @@ func queryHub(name string) (*hubStatus, error) {
 	if _, err := io.WriteString(c, "get=1\n\n"); err != nil {
 		return nil, err
 	}
-	return parseStatus(name, c)
+	st, err := parseStatus(name, c)
+	if err != nil {
+		return nil, err
+	}
+	if pid := peerPID(c); pid > 0 {
+		st.vrf = processVRF(pid)
+	}
+	return st, nil
+}
+
+// peerPID returns the process ID at the other end of a unix socket.
+func peerPID(c net.Conn) int {
+	uc, ok := c.(*net.UnixConn)
+	if !ok {
+		return 0
+	}
+	sc, err := uc.SyscallConn()
+	if err != nil {
+		return 0
+	}
+	var pid int
+	sc.Control(func(fd uintptr) {
+		if cred, err := unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED); err == nil {
+			pid = int(cred.Pid)
+		}
+	})
+	return pid
 }
 
 // parseStatus parses a UAPI get reply, up to the blank line that ends it.
@@ -200,6 +228,9 @@ func (st *hubStatus) isHub() bool {
 
 func printStatus(w io.Writer, st *hubStatus, now time.Time) {
 	fmt.Fprintf(w, "hub %s", st.name)
+	if st.vrf != "" {
+		fmt.Fprintf(w, " (WAN VRF %s)", st.vrf)
+	}
 	if st.publicKey != "" {
 		fmt.Fprintf(w, ": public key %s", st.publicKey)
 	}

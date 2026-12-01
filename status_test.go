@@ -9,6 +9,7 @@ package main
 
 import (
 	"bytes"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -63,6 +64,35 @@ func TestStatus(t *testing.T) {
 `
 	if out.String() != want {
 		t.Errorf("got:\n%s\nwant:\n%s", out.String(), want)
+	}
+}
+
+func TestStatusVRF(t *testing.T) {
+	st, err := parseStatus("wan1", strings.NewReader(statusReply))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.vrf = "vrf-wan1"
+	var out bytes.Buffer
+	printStatus(&out, st, time.Unix(1764540012, 0))
+	if want := "hub wan1 (WAN VRF vrf-wan1): public key "; !strings.HasPrefix(out.String(), want) {
+		t.Errorf("got %q, want prefix %q", out.String(), want)
+	}
+}
+
+func TestVRFFromCgroup(t *testing.T) {
+	for cgroup, want := range map[string]string{
+		"0::/system.slice/system-interguard.slice/interguard@wan1.service/vrf/vrf-wan1\n": "vrf-wan1",
+		"0::/user.slice/user-0.slice/session-3.scope/vrf/wan2\n":                          "wan2",
+		"0::/system.slice/interguard@wan1.service\n":                                      "",
+		"0::/vrf/\n": "",
+	} {
+		if got := vrfFromCgroup(cgroup); got != want {
+			t.Errorf("vrfFromCgroup(%q) = %q, want %q", cgroup, got, want)
+		}
+	}
+	if got := processVRF(os.Getpid()); got != "" {
+		t.Errorf("processVRF(self) = %q, want the default VRF", got)
 	}
 }
 

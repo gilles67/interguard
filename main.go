@@ -206,6 +206,11 @@ func main() {
 	}
 
 	logger.Verbosef("Hub started with %d interfaces", len(cfg.Peers))
+	if vrf := processVRF(os.Getpid()); vrf != "" {
+		infof("UDP port %d in WAN VRF %s", cfg.Hub.ListenPort, vrf)
+	} else {
+		infof("UDP port %d in the default VRF (not started with ip vrf exec)", cfg.Hub.ListenPort)
+	}
 
 	// open UAPI file
 
