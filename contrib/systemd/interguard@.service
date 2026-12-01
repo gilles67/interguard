@@ -1,0 +1,53 @@
+# InterGuard hub %i, one instance per WAN (see docs/multi-wan.md).
+#
+#   /etc/interguard/%i.conf   hub config (docs/configuration.md)
+#   /etc/interguard/%i.env    optional; WAN_VRF=vrf-wan1 runs the hub in that
+#                             VRF, so its UDP socket uses that WAN. Empty or
+#                             missing: the default VRF.
+#
+# systemctl enable --now interguard@wan1
+
+[Unit]
+Description=InterGuard hub %i
+Documentation=https://github.com/gilles67/interguard/blob/main/docs/multi-wan.md
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/interguard/%i.conf
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/interguard/%i.env
+
+# Fail early, with the file and line of each mistake in the journal.
+ExecStartPre=/usr/bin/interguard check /etc/interguard/%i.conf
+
+# With WAN_VRF set, start through "ip vrf exec", whose cgroup BPF program
+# binds every socket of the hub to that VRF; otherwise start directly.
+# $$ is a literal $ for the shell (systemd would expand a single $).
+ExecStart=/bin/sh -c 'exec $${WAN_VRF:+ip vrf exec $$WAN_VRF} /usr/bin/interguard --foreground "$$1"' interguard %i
+
+# Stopping sends SIGTERM: the hub closes and deletes its interfaces. The
+# kernel deletes them as well if the process dies, since they are not
+# persistent TUNs, so a crash leaves nothing behind.
+TimeoutStopSec=10
+Restart=on-failure
+RestartSec=2
+
+# Capabilities:
+#   CAP_NET_ADMIN         TUN creation, addresses, MTU, VRF, carrier, socket buffers
+#   CAP_NET_BIND_SERVICE  a ListenPort below 1024
+#   CAP_BPF               ip vrf exec loads its cgroup BPF program (Linux 5.8+;
+#                         older kernels need CAP_SYS_ADMIN instead)
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_BPF
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# Not set on purpose: ProtectControlGroups (ip vrf exec creates a cgroup) and
+# PrivateDevices (the hub opens /dev/net/tun).
+
+[Install]
+WantedBy=multi-user.target

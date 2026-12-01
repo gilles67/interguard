@@ -1,6 +1,7 @@
 PREFIX ?= /usr
 DESTDIR ?=
 BINDIR ?= $(PREFIX)/bin
+SYSTEMDUNITDIR ?= $(PREFIX)/lib/systemd/system
 export GO111MODULE := on
 
 all: generate-version-and-build
@@ -22,10 +23,13 @@ interguard: $(wildcard *.go) $(wildcard */*.go)
 install: interguard
 	@install -v -d "$(DESTDIR)$(BINDIR)" && install -v -m 0755 "$<" "$(DESTDIR)$(BINDIR)/interguard"
 
+install-systemd:
+	@install -v -d "$(DESTDIR)$(SYSTEMDUNITDIR)" && install -v -m 0644 contrib/systemd/interguard@.service "$(DESTDIR)$(SYSTEMDUNITDIR)/interguard@.service"
+
 test:
 	go test ./...
 
 clean:
 	rm -f interguard
 
-.PHONY: all clean test install generate-version-and-build
+.PHONY: all clean test install install-systemd generate-version-and-build
