@@ -137,9 +137,11 @@ nothing on the host changes:
 ```sh
 unshare -Urn go test -tags integration ./hub ./tun   # netlink, TUNSETCARRIER
 tests/hub-netns.sh                             # hub + 2 wireguard-go peers in netns
+tests/bgp/run.sh                               # BGP/BFD failover bench with FRR
+go test -race ./...                            # needs gcc (cgo)
 ```
 
-`go test -race` needs cgo and a C compiler (not installed on `app0`).
+See [`docs/testing.md`](docs/testing.md) for prerequisites and how to read the results.
 
 Known upstream `go vet` warning (copylocks in `device/pools_test.go`), not ours.
 
@@ -151,3 +153,4 @@ Note: on the dev machine `app0`, Go is installed in `~/.local/go` (PATH set in
 - [`README.md`](README.md): what it is, quick start for users.
 - [`docs/design.md`](docs/design.md): design, rationale and implementation plan.
 - [`docs/configuration.md`](docs/configuration.md): config file and UAPI keys (draft).
+- [`docs/testing.md`](docs/testing.md): test levels, the FRR BGP bench (`tests/bgp/`).

@@ -1,0 +1,189 @@
+# Testing InterGuard
+
+InterGuard has four levels of tests, from the cheapest to the most complete.
+
+| Level | Command | Needs |
+| --- | --- | --- |
+| Unit tests | `go test ./...` | Go |
+| Race detector | `go test -race ./...` | Go, gcc |
+| Kernel integration (TUN, netlink, carrier) | `unshare -Urn go test -tags integration ./hub ./tun` | Go, user namespaces |
+| Tunnels in network namespaces | `tests/hub-netns.sh` | Go, wg, user namespaces |
+| BGP bench with FRR | `tests/bgp/run.sh` | Go, wg, FRR, user namespaces |
+
+None of them needs `sudo` when user namespaces are enabled (the default on Debian): the
+scripts re-execute themselves in a user namespace in which they are root, so nothing on the
+host changes. As root, they also work and still stay isolated.
+
+## Prerequisites
+
+- **Go**, the version in `go.mod` or newer.
+- **wireguard-tools** (`wg`), used to generate keys and configure the wireguard-go peers.
+- **gcc**, only for `go test -race` (cgo).
+- **FRR** 10 or newer, only for the BGP bench: `bgpd`, `bfdd`, `zebra`, `mgmtd` and
+  `vtysh`. From the official repository, on Debian 13 (trixie):
+
+  ```sh
+  curl -fsS https://deb.frrouting.org/frr/keys.gpg | sudo tee /usr/share/keyrings/frrouting.gpg >/dev/null
+  echo 'deb [signed-by=/usr/share/keyrings/frrouting.gpg] https://deb.frrouting.org/frr trixie frr-stable' \
+    | sudo tee /etc/apt/sources.list.d/frr.list
+  sudo apt update && sudo apt install frr frr-pythontools
+  sudo systemctl disable --now frr   # the bench runs its own daemons
+  ```
+
+  On a host that also has the Proxmox repository (which ships its own `frr`), pin the
+  official one with `/etc/apt/preferences.d/frr`:
+  `Package: frr*`, `Pin: origin deb.frrouting.org`, `Pin-Priority: 1001`.
+- The **`upstream` git remote** (`https://git.zx2c4.com/wireguard-go`): the namespace tests
+  build a standard wireguard-go from `upstream/master` for the remote peers.
+
+## The BGP bench
+
+### Topology
+
+```
+  site1 (AS 65001)             wan ("Internet")             site2 (AS 65002)
+  wireguard-go wg1   eth0 --- bridge br0 100.64.0.0/24 --- eth0   wireguard-go wg2
+  10.255.0.1/31                        |                          10.255.0.3/31
+  lo0 192.168.1.1/24                 eth0 100.64.0.1              lo0 192.168.2.1/24
+                                       |
+                                hub (AS 65000)
+                InterGuard hub, prefix "ig-": ig-site1 10.255.0.0/31
+                                              ig-site2 10.255.0.2/31
+```
+
+- Four network namespaces: `wan`, `hub`, `site1`, `site2`. `wan` only holds a bridge that
+  stands for the Internet; the WireGuard UDP traffic crosses it.
+- The hub runs InterGuard with one interface per site. Both sides send keepalives every
+  second; the hub uses `DeadTimeout = 3`.
+- The sites run a standard wireguard-go (from `upstream/master`) with
+  `AllowedIPs = 0.0.0.0/0`, as any remote peer of a hub would.
+- FRR runs in `hub`, `site1` and `site2`: eBGP over the tunnel addresses, BFD with 300 ms
+  intervals (multiplier 3, so about 0.9 s to detect a failure), and simple route-maps: each
+  site announces its loopback, the hub accepts from each site that site's loopback only and
+  sends both loopbacks to both sites. The configs are in
+  [`tests/bgp/frr/`](../tests/bgp/frr/), one integrated `frr.conf` per router.
+- Scenario `vrf`: on the hub, `ig-site1` and `ig-site2` are enslaved to VRF `vrf-core` by
+  InterGuard (`VRF = vrf-core` in the hub config), and BGP runs in that VRF
+  (`frr/hub-vrf/frr.conf`). The sites are unchanged.
+
+### Running it
+
+```sh
+tests/bgp/run.sh                     # both scenarios, about 1 minute
+tests/bgp/run.sh --scenario vrf      # one scenario: default, vrf or all
+tests/bgp/run.sh --shell             # build the bench and open a shell in it
+```
+
+The first run builds `interguard` from the working tree and wireguard-go from
+`upstream/master` into `$TMPDIR/interguard-bgp-bin` (`/tmp` by default). Set `INTERGUARD`
+and `WIREGUARD_GO` to use other binaries.
+
+`--shell` is the way to explore by hand. Inside, for example:
+
+```sh
+ip netns exec hub vtysh -N hub                       # FRR CLI of the hub
+ip netns exec site1 vtysh -N site1 -c 'show bgp summary'
+$INTERGUARD status hub                               # InterGuard per-peer state
+ip -n hub link show ig-site1                         # NO-CARRIER or LOWER_UP
+ip netns exec site1 ping -I 192.168.1.1 192.168.2.1
+kill $(cat /run/igbench/site1-wireguard-go.pid)      # cut site1
+```
+
+Type `exit` to tear the bench down.
+
+### What run.sh checks
+
+For each scenario:
+
+- **a.** Both BGP sessions reach `Established`, BFD is up with both sites, and both hub
+  interfaces have carrier.
+- **b.** site1 learned `192.168.2.0/24` through the hub (`via 10.255.0.0 dev wg1`), site2
+  learned `192.168.1.0/24`, and site1 pings site2's loopback from its own.
+- **c.** site1's wireguard-go is killed. The script measures, from the kill, when each of
+  these happens, and compares it with the expected delay:
+
+  | Event | Expected | Why |
+  | --- | --- | --- |
+  | BFD with site1 down | <= 2.5 s | 3 missed packets of 300 ms, plus margin |
+  | BGP with site1 down | <= 3 s | bgpd drops the session as soon as BFD reports it down |
+  | site1's route gone from the hub and site2 | <= 3.5 s | withdrawn with the session |
+  | `ig-site1` loses carrier | <= DeadTimeout + 2.5 s | 3 s without packets, plus up to 1 s between InterGuard checks and up to 1 s for the kernel to publish it |
+
+  It also checks that the session with site2 and the carrier of `ig-site2` are not
+  affected.
+- **d.** site1's wireguard-go is restarted: carrier (<= 5 s), BFD, BGP, routes (<= 60 s)
+  and the ping come back.
+
+### Reading the results
+
+Each check prints `[OK]` or `[ÉCHEC]` (failure), with the measured time when there is one:
+
+```
+=== Scenario default: peer interfaces and BGP in the hub's default VRF
+c. site1 down (wireguard-go killed)
+  [OK]     BFD with site1 down after 0.8 s (expected <= 2.5 s)
+  [OK]     BGP with site1 down after 0.7 s (expected <= 3 s)
+  [OK]     192.168.1.0/24 gone from the hub after 0.8 s (expected <= 3.5 s)
+  [OK]     192.168.1.0/24 gone from site2 after 0.9 s (expected <= 3.5 s)
+  [OK]     ig-site1 lost carrier (DeadTimeout 3 s) after 3.8 s (expected <= 5.5 s)
+...
+38 OK, 0 ÉCHEC. Logs: /tmp/interguard-bgp-logs
+```
+
+The exit code is 0 only if every check passed.
+
+Things to know when reading the times:
+
+- **BFD is faster than carrier.** BFD notices a dead peer in under a second; InterGuard's
+  carrier follows `DeadTimeout` (3 s here, 80 s by default with a 25 s keepalive). Both are
+  useful: BFD is the fast path for BGP; carrier also withdraws the connected route of the
+  tunnel and protects routing protocols that run without BFD.
+- Times are measured by polling each condition in turn, so they are precise to about
+  0.1-0.2 s. BGP may thus appear a few hundredths of a second "before" BFD, although bgpd
+  reacts to BFD.
+- On restart, BGP is often `Established` before BFD is up: bgpd does not wait for BFD, and
+  a new BFD session starts with slow 1 s intervals.
+
+### Logs
+
+`teardown.sh` copies every log to `$IG_BENCH_LOGS` (default
+`$TMPDIR/interguard-bgp-logs`, i.e. `/tmp/interguard-bgp-logs`), one directory per
+scenario:
+
+- `hub-interguard.log`: InterGuard, with `INFO:` lines for every carrier change and its
+  reason;
+- `site1-wireguard-go.log`, `site2-wireguard-go.log`;
+- `NS-DAEMON.log` for each FRR daemon (`hub-bgpd.log`, `site1-bfdd.log`...), and
+  `NS-frr-start.log` for startup and config loading.
+
+### How the bench isolates itself
+
+[`tests/bgp/env.sh`](../tests/bgp/env.sh) runs the bench in private namespaces:
+
+- **mount**: tmpfs over `/run` (network namespaces, UAPI and FRR sockets), `/etc/frr`,
+  `/var/lib/frr` and `/var/tmp/frr`, so the host's FRR files are never touched;
+- **PID**: when the bench ends, normally or not, the kernel kills every process started in
+  it, daemons included;
+- **user** (when not root): we are root inside, without sudo.
+
+FRR daemons run as root inside the bench (`-u root -g root`) with pathspace `-N NS`
+(sockets in `/run/frr/NS`, config in `/etc/frr/NS/frr.conf`, loaded with `vtysh -N NS -b`).
+FRR refuses to start unless root belongs to the `frrvty` group, so `env.sh` bind-mounts, for
+the bench only, a copy of `/etc/group` in which it does.
+
+The scripts can also be run step by step, inside the bench environment:
+
+```sh
+tests/bgp/env.sh bash          # a shell in a fresh environment
+tests/bgp/setup.sh [--vrf]     # in that shell
+...
+tests/bgp/teardown.sh
+```
+
+### Troubleshooting
+
+- `FRR bgpd not found in /usr/lib/frr`: install FRR (see prerequisites), or set `FRR_LIB`.
+- `unshare: unshare failed: Operation not permitted`: user namespaces are disabled; run as
+  root, or enable them (`sysctl kernel.unprivileged_userns_clone=1` on older Debian).
+- A check fails: look at the logs listed above, or rerun with `--shell` and inspect with
+  `vtysh` and `interguard status`.

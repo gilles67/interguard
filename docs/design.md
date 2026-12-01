@@ -127,9 +127,11 @@ uplink fails.
 5. Netlink: addresses, MTU, overlay VRF. **Done** (`hub/netlink_linux.go`).
 6. `igctl` / config file with `[Hub]`. **Config file done** (`config/`); `igctl` to do.
 7. Linux integration test: namespaces, two hubs in two WAN VRFs, two remote peers,
-   FRR running BGP on each interface, failover when one WAN goes down. **First part
-   done**: `tests/hub-netns.sh` (one hub, two wireguard-go peers, ping, VRF, source
-   filter, peer removal).
+   FRR running BGP on each interface, failover when one WAN goes down. **Partly done**:
+   `tests/hub-netns.sh` (one hub, two wireguard-go peers, ping, VRF, source filter, peer
+   removal) and `tests/bgp/` (one hub, two FRR sites, eBGP + BFD, failover when a site
+   goes down, also with the peer interfaces in a VRF; see [testing.md](testing.md)). Still
+   to do: two hubs in two WAN VRFs, and failover between WANs.
 
 ## Caveats
 
