@@ -1,0 +1,18 @@
+InterGuard
+Copyright (c) 2026 gilles67
+
+InterGuard is a fork of wireguard-go (https://git.zx2c4.com/wireguard-go),
+Copyright (C) 2017-2025 WireGuard LLC. All Rights Reserved.
+wireguard-go is distributed under the MIT License; its copyright notice is
+kept in LICENSE and in the header of every file that comes from it.
+
+InterGuard is an independent project. It is not affiliated with, endorsed
+by or sponsored by the WireGuard project, WireGuard LLC or Jason A.
+Donenfeld. "WireGuard" and the "WireGuard" logo are registered trademarks
+of Jason A. Donenfeld. InterGuard uses the name only to say that it is
+derived from wireguard-go and compatible with the WireGuard protocol.
+
+The interguard binary also includes these Go modules, under their own
+licenses (`go version -m /usr/bin/interguard` lists them with versions):
+  golang.org/x/crypto, golang.org/x/net, golang.org/x/sys    BSD-3-Clause
+  github.com/vishvananda/netlink, github.com/vishvananda/netns  Apache-2.0

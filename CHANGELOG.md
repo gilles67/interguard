@@ -1,0 +1,48 @@
+# Changelog
+
+All notable changes to InterGuard are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0.0, a minor version
+(0.2.0) may change the config file or the command line; the changelog says how.
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-01
+
+First release. InterGuard is a fork of wireguard-go, based on upstream commit `b3bc704`.
+
+### Added
+
+- **One network interface per peer** on one UDP port and one private key (a *hub*). Packets
+  written to a peer's interface go to that peer; packets from that peer come out of it. No
+  AllowedIPs routing, so BGP, BFD and OSPF run on each interface like on any link.
+- **Config file** `/etc/interguard/HUB.conf` with `[Hub]` (`PrivateKey`, `ListenPort`,
+  `Prefix`, `FwMark`) and `[Peer]` sections (`Interface`, `Address`, `MTU`, `VRF`,
+  `Endpoint`, `PersistentKeepalive`, `DeadTimeout`, optional `AllowedIPs` source filter).
+- **Interface setup by the daemon**: addresses, MTU, overlay VRF and link up through
+  netlink; interfaces are removed when the hub stops.
+- **Carrier** follows the tunnel: down until a handshake, down again when the session ends
+  or when nothing is received for `DeadTimeout`. Each change is logged with its reason.
+- **Multi-WAN**: one hub per WAN uplink, started in that WAN's VRF with `ip vrf exec`; several
+  hubs may share a port across VRFs. A lock per hub and a check of interface names stop two
+  hubs from colliding.
+- **Commands**: `interguard HUB` (daemon), `interguard check FILE`,
+  `interguard status [HUB...]` (per-interface carrier, handshake, traffic and WAN VRF),
+  `interguard version`.
+- **systemd** template unit `interguard@.service`, with `WAN_VRF` read from
+  `/etc/interguard/HUB.env`.
+- **Packages**: static binaries for linux/amd64 and linux/arm64, `.deb` and `.rpm`
+  packages, SHA256 checksums.
+- **Tests**: kernel integration tests, a network-namespace test against standard
+  wireguard-go peers, and a BGP/BFD failover bench with FRR, including multi-WAN.
+- **Docs**: design, configuration, multi-WAN, testing and operations guides; commented
+  example config and the `examples/multi-wan/` setup.
+
+### Known limitations
+
+- The UAPI extension keys and the `igctl` control tool are not implemented yet: the
+  config file is the only way to set up interfaces, and a change needs a restart of the hub.
+- Linux only (kernel 5.0 or newer).
+
+[Unreleased]: https://github.com/gilles67/interguard/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/gilles67/interguard/releases/tag/v0.1.0
