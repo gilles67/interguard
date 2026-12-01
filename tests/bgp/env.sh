@@ -30,6 +30,10 @@ if [[ ${IG_BENCH_STAGE:-} != inside ]]; then
 	opts=(--mount --propagation private --pid --fork --mount-proc)
 	if [[ $(id -u) != 0 ]]; then
 		opts+=(--user --map-root-user --net)
+		export IG_BENCH_REAL_ROOT=0
+	else
+		# Real root: features such as ip vrf exec (cgroup BPF) work.
+		export IG_BENCH_REAL_ROOT=1
 	fi
 	IG_BENCH_STAGE=inside exec unshare "${opts[@]}" "$0" "$@"
 fi

@@ -5,7 +5,8 @@
 #
 # Usage: tests/bgp/env.sh tests/bgp/teardown.sh
 #
-# Stops FRR, InterGuard and wireguard-go, deletes the bench namespaces and
+# Stops FRR, InterGuard and wireguard-go, deletes the bench namespaces (all of
+# them: the bench has its own /run/netns) and
 # copies the logs to $IG_BENCH_LOGS (default: $TMPDIR/interguard-bgp-logs).
 # Leaving the bench environment also removes everything; teardown.sh lets
 # run.sh run several scenarios in a row, and keeps the logs.
@@ -14,15 +15,13 @@ set -u
 source "$(dirname "$0")/lib.sh"
 require_bench
 
-for ns in hub site1 site2; do
-	frr_stop "$ns"
+for dir in /run/frr/*/; do
+	[[ -d $dir ]] && frr_stop "$(basename "$dir")"
 done
-site_wg_stop 1
-site_wg_stop 2
-if [[ -f $STATE/hub-interguard.pid ]]; then
-	# InterGuard deletes its interfaces on exit.
-	stop_pid "$(cat "$STATE/hub-interguard.pid")"
-fi
+# wireguard-go and InterGuard (which deletes its interfaces on exit).
+for pidfile in "$STATE"/*.pid; do
+	[[ -f $pidfile ]] && stop_pid "$(cat "$pidfile")"
+done
 sleep 0.5 # FRR daemons exit asynchronously
 
 if [[ -d $STATE/logs ]]; then
@@ -32,7 +31,7 @@ if [[ -d $STATE/logs ]]; then
 	cp "$STATE"/logs/* "$LOG_DIR/$scenario/" 2>/dev/null
 fi
 
-for ns in "${NAMESPACES[@]}"; do
+for ns in $(ip netns list | awk '{ print $1 }'); do
 	ip netns del "$ns" 2>/dev/null
 done
 rm -rf "${STATE:?}"/* /etc/frr/* /run/frr/*

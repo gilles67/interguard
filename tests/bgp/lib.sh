@@ -52,7 +52,10 @@ build_binaries() {
 	mkdir -p "$BIN_DIR"
 	if [[ -z ${INTERGUARD:-} ]]; then
 		echo "Building interguard..."
-		(cd "$REPO_DIR" && go build -o "$BIN_DIR/interguard" .)
+		# interguard_bench: lets the multiwan scenario stand in for ip vrf exec
+		# without root (see conn/bindtodevice_bench.go). Inert unless
+		# INTERGUARD_BENCH_BIND_DEVICE is set.
+		(cd "$REPO_DIR" && go build -tags interguard_bench -o "$BIN_DIR/interguard" .)
 		INTERGUARD=$BIN_DIR/interguard
 	fi
 	if [[ -z ${WIREGUARD_GO:-} ]]; then
@@ -77,13 +80,14 @@ in_ns() { # in_ns NS COMMAND...
 
 # --- FRR ----------------------------------------------------------------------
 
-# frr_start NS CONFIG-NAME: starts FRR in network namespace NS, with pathspace
-# NS (sockets in /run/frr/NS, config in /etc/frr/NS), and loads
-# tests/bgp/frr/CONFIG-NAME/frr.conf.
+# frr_start NS CONFIG: starts FRR in network namespace NS, with pathspace NS
+# (sockets in /run/frr/NS, config in /etc/frr/NS), and loads CONFIG: a file,
+# or the name of a directory of tests/bgp/frr holding frr.conf.
 frr_start() {
 	local ns=$1 conf=$2
+	[[ -f $conf ]] || conf=$BENCH_DIR/frr/$conf/frr.conf
 	mkdir -p "/etc/frr/$ns" "/run/frr/$ns" "$STATE/logs"
-	cp "$BENCH_DIR/frr/$conf/frr.conf" "/etc/frr/$ns/frr.conf"
+	cp "$conf" "/etc/frr/$ns/frr.conf"
 	cp "$BENCH_DIR/frr/vtysh.conf" "/etc/frr/$ns/vtysh.conf"
 	cp "$BENCH_DIR/frr/vtysh.conf" /etc/frr/vtysh.conf
 	local d
@@ -149,32 +153,40 @@ has_carrier() { # has_carrier NS IFACE
 site_ip() { echo "10.255.0.$((2 * $1 - 1))"; } # site_ip N
 hub_ip() { echo "10.255.0.$((2 * $1 - 2))"; }  # hub_ip N: hub side of site N's tunnel
 
-# site_wg_start N: starts wireguard-go wgN in siteN and configures it to reach
-# the hub, with keepalives every KEEPALIVE seconds.
-site_wg_start() {
-	local n=$1 ns=site$1 ifname=wg$1
+# wg_start NS IFNAME KEY-FILE PORT HUB-PUB-FILE ENDPOINT ADDRESS: starts a
+# standard wireguard-go interface IFNAME in NS towards a hub, with keepalives
+# every KEEPALIVE seconds; its pid goes to $STATE/IFNAME.pid. IFNAME must be
+# unique in the bench: UAPI sockets share /run/wireguard.
+wg_start() {
+	local ns=$1 ifname=$2 key=$3 port=$4 hubpub=$5 endpoint=$6 addr=$7
 	rm -f "/run/wireguard/$ifname.sock" # stale socket of a killed instance
 	# Not through in_ns: a backgrounded shell function would be a subshell, and
 	# $! its pid. ip netns exec replaces itself with wireguard-go.
-	ip netns exec "$ns" "$WIREGUARD_GO" -f "$ifname" >>"$STATE/logs/$ns-wireguard-go.log" 2>&1 &
-	echo $! >"$STATE/$ns-wireguard-go.pid"
+	ip netns exec "$ns" "$WIREGUARD_GO" -f "$ifname" >>"$STATE/logs/$ns-$ifname-wireguard-go.log" 2>&1 &
+	echo $! >"$STATE/$ifname.pid"
 	wait_until 5 eval 'test -S "/run/wireguard/$ifname.sock" && ip -n "$ns" link show "$ifname" >/dev/null 2>&1' ||
-		die "$ns: wireguard-go did not start"
-	wg set "$ifname" private-key "$STATE/$ns.key" listen-port 51820 \
-		peer "$(cat "$STATE/hub.pub")" endpoint 100.64.0.1:51820 \
+		die "$ns: wireguard-go $ifname did not start"
+	wg set "$ifname" private-key "$key" listen-port "$port" \
+		peer "$(cat "$hubpub")" endpoint "$endpoint" \
 		allowed-ips 0.0.0.0/0 persistent-keepalive "$KEEPALIVE"
-	ip -n "$ns" addr add "$(site_ip "$n")/31" dev "$ifname"
+	ip -n "$ns" addr add "$addr" dev "$ifname"
 	ip -n "$ns" link set "$ifname" up
 }
 
-site_wg_stop() { # site_wg_stop N: kills site N's wireguard-go and waits for it
-	local pidfile=$STATE/site$1-wireguard-go.pid
+wg_stop() { # wg_stop IFNAME: kills the wireguard-go of IFNAME and waits for it
+	local pidfile=$STATE/$1.pid
 	if [[ -f $pidfile ]]; then
 		stop_pid "$(cat "$pidfile")"
 		rm -f "$pidfile"
 	fi
 	return 0
 }
+
+# site_wg_start N: starts wgN in siteN towards the hub (scenarios default, vrf).
+site_wg_start() {
+	wg_start "site$1" "wg$1" "$STATE/site$1.key" 51820 "$STATE/hub.pub" 100.64.0.1:51820 "$(site_ip "$1")/31"
+}
+site_wg_stop() { wg_stop "wg$1"; }
 
 stop_pid() { # stop_pid PID: SIGTERM, then wait up to 5 s for the process to go
 	kill "$1" 2>/dev/null || return 0
