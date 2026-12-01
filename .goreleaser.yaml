@@ -1,0 +1,134 @@
+# GoReleaser configuration: binaries, .deb/.rpm packages and checksums.
+#
+#   make package                           local build into dist/, nothing published
+#   .github/workflows/release.yml          on a v* tag: draft GitHub Release
+#
+# Docs: https://goreleaser.com/customization/
+version: 2
+project_name: interguard
+
+builds:
+  - id: interguard
+    main: .
+    binary: interguard
+    env:
+      - CGO_ENABLED=0 # static binary
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X main.Version={{ .Version }} -X main.Commit={{ .ShortCommit }} -X main.Date={{ .CommitDate }}
+    # Same commit, same binary: file times come from the commit.
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: tarballs
+    formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - NOTICE
+      - README.md
+      - CHANGELOG.md
+      - docs/*.md
+      - contrib/systemd/interguard@.service
+      - contrib/packaging/hub.conf.example
+      - contrib/packaging/hub.env.example
+
+nfpms:
+  - id: packages
+    package_name: interguard
+    file_name_template: "{{ .ConventionalFileName }}"
+    formats: [deb, rpm]
+    vendor: gilles67
+    maintainer: gilles67 <https://github.com/gilles67>
+    homepage: https://github.com/gilles67/interguard
+    license: MIT
+    description: |-
+      One network interface per peer on a single UDP port.
+      InterGuard is a fork of wireguard-go: one hub shares a private key and
+      a UDP port between many peers, each with its own interface, for BGP and
+      multi-WAN routers. Compatible with standard WireGuard peers. Not
+      affiliated with the WireGuard project.
+    section: net
+    priority: optional
+    bindir: /usr/bin
+    dependencies:
+      - iproute2 # ip vrf exec, used by interguard@.service
+    overrides:
+      rpm:
+        dependencies:
+          - iproute
+    contents:
+      # On Debian (merged /usr), /usr/lib/systemd/system is /lib/systemd/system.
+      - src: contrib/systemd/interguard@.service
+        dst: /usr/lib/systemd/system/interguard@.service
+        file_info:
+          mode: 0644
+      - dst: /etc/interguard
+        type: dir
+        file_info:
+          mode: 0700
+      - src: contrib/packaging/hub.conf.example
+        dst: /etc/interguard/hub.conf.example
+        type: config|noreplace
+        file_info:
+          mode: 0600
+      - src: contrib/packaging/hub.env.example
+        dst: /etc/interguard/hub.env.example
+        type: config|noreplace
+        file_info:
+          mode: 0644
+      - src: LICENSE
+        dst: /usr/share/doc/interguard/copyright
+        packager: deb
+        file_info:
+          mode: 0644
+      - src: LICENSE
+        dst: /usr/share/licenses/interguard/LICENSE
+        packager: rpm
+        file_info:
+          mode: 0644
+      - src: NOTICE
+        dst: /usr/share/doc/interguard/NOTICE
+        file_info:
+          mode: 0644
+      - src: README.md
+        dst: /usr/share/doc/interguard/README.md
+        file_info:
+          mode: 0644
+      - src: CHANGELOG.md
+        dst: /usr/share/doc/interguard/CHANGELOG.md
+        file_info:
+          mode: 0644
+      - src: docs/*.md
+        dst: /usr/share/doc/interguard/docs/
+        file_info:
+          mode: 0644
+      - src: examples/multi-wan/*
+        dst: /usr/share/doc/interguard/examples/multi-wan/
+        file_info:
+          mode: 0644
+    scripts:
+      postinstall: contrib/packaging/postinstall.sh
+      preremove: contrib/packaging/preremove.sh
+      postremove: contrib/packaging/postremove.sh
+
+checksum:
+  name_template: "{{ .ProjectName }}_{{ .Version }}_SHA256SUMS"
+  algorithm: sha256
+
+snapshot:
+  version_template: "{{ .Version }}-snapshot+{{ .ShortCommit }}"
+
+# Release notes come from CHANGELOG.md (see release.yml), not from commits.
+changelog:
+  disable: true
+
+release:
+  github:
+    owner: gilles67
+    name: interguard
+  draft: true
+  prerelease: auto
+  name_template: "InterGuard v{{ .Version }}"

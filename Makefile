@@ -68,9 +68,11 @@ dist:
 	@cat dist/interguard-$(VERSION).sha256sums
 
 # Local packages, without publishing anything (see .goreleaser.yaml).
+# GORELEASER_CURRENT_TAG: without it, before the first v* tag, goreleaser
+# would take its version from the tags inherited from wireguard-go.
 package:
 	@command -v $(GORELEASER) >/dev/null || { echo "goreleaser not found: go install github.com/goreleaser/goreleaser/v2@latest"; exit 1; }
-	$(GORELEASER) release --snapshot --clean
+	GORELEASER_CURRENT_TAG=v$(patsubst %-dirty,%,$(VERSION)) $(GORELEASER) release --snapshot --clean
 
 install: build
 	install -v -d "$(DESTDIR)$(BINDIR)"
