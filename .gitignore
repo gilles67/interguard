@@ -35,3 +35,6 @@ go.work.sum
 
 # Built binary
 /interguard
+
+# Release builds (make dist, make package)
+/dist/
