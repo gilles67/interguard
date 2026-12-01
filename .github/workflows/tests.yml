@@ -1,0 +1,87 @@
+# Tests that need root: kernel integration tests, the namespace test, the
+# BGP/BFD bench with FRR (real `ip vrf exec`), and the .deb install test.
+# Started by hand: Actions > Root tests > Run workflow.
+name: Root tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: BGP bench scenario
+        type: choice
+        options: [all, default, vrf, multiwan]
+        default: all
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Kernel modules
+        run: sudo modprobe vrf && sudo modprobe tun
+      - name: Integration tests (TUN, netlink, carrier, VRF sockets)
+        run: sudo env "PATH=$PATH" "HOME=$HOME" go test -tags integration ./hub ./tun ./conn
+
+  netns-and-bgp:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # The tests build a standard wireguard-go from upstream for the peers.
+      - name: Fetch upstream wireguard-go
+        run: |
+          git remote add upstream https://git.zx2c4.com/wireguard-go
+          git fetch --no-tags upstream master
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: Install wireguard-tools and FRR (deb.frrouting.org)
+        run: |
+          curl -fsS https://deb.frrouting.org/frr/keys.gpg | sudo tee /usr/share/keyrings/frrouting.gpg >/dev/null
+          echo "deb [signed-by=/usr/share/keyrings/frrouting.gpg] https://deb.frrouting.org/frr $(lsb_release -sc) frr-stable" \
+            | sudo tee /etc/apt/sources.list.d/frr.list
+          sudo apt-get update
+          sudo apt-get install -y wireguard-tools frr frr-pythontools
+          sudo systemctl disable --now frr
+          sudo modprobe vrf
+
+      - name: Tunnels in network namespaces
+        run: sudo env "PATH=$PATH" "HOME=$HOME" tests/hub-netns.sh
+
+      - name: BGP bench (${{ inputs.scenario }})
+        run: sudo env "PATH=$PATH" "HOME=$HOME" tests/bgp/run.sh --scenario "${{ inputs.scenario }}"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bgp-logs
+          path: /tmp/interguard-bgp-logs
+          retention-days: 7
+
+  package-install:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          install-only: true
+      - run: make package
+      - name: Install the .deb in Debian with systemd
+        run: sudo env "PATH=$PATH" ENGINE=podman tests/package/install-deb.sh

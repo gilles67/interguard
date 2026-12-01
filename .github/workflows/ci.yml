@@ -1,0 +1,71 @@
+# On every push to main and every pull request: build, unit tests, lint, and
+# a dry run of the packaging. Needs no root.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test-lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # tags, for the version from git describe
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: Build (static, this machine)
+        run: make build && ./interguard version
+
+      - name: Build linux/amd64 and linux/arm64
+        run: make dist
+
+      - name: Unit tests
+        run: go test ./...
+
+      - name: Unit tests with the race detector
+        run: go test -race ./...
+
+      - name: Install staticcheck
+        run: go install honnef.co/go/tools/cmd/staticcheck@2026.2.2
+
+      - name: Lint (gofmt, go vet, staticcheck)
+        run: make lint
+
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: Build packages (snapshot, nothing published)
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          install-only: true
+
+      - run: make package
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: |
+            dist/*.deb
+            dist/*.rpm
+            dist/*.tar.gz
+            dist/*SHA256SUMS
+          retention-days: 7
