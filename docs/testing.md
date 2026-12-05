@@ -6,8 +6,8 @@ InterGuard has several levels of tests, from the cheapest to the most complete.
 | --- | --- | --- |
 | Unit tests | `go test ./...` | Go |
 | Race detector | `go test -race ./...` | Go, gcc |
-| Kernel integration (TUN, netlink, carrier) | `unshare -Urn go test -tags integration ./hub ./tun` | Go, user namespaces |
-| Tunnels in network namespaces (incl. live reload, `igctl peer` and the metrics exporter) | `tests/hub-netns.sh` | Go, wg, user namespaces, socat or python3 (UAPI socket), curl or python3 (exporter); nft optional (anti-spoofing recipe); the host-name endpoint checks run only as a normal user (they need the script's own mount namespace) |
+| Kernel integration (TUN, netlink, carrier, restores after outside changes) | `unshare -Urn go test -tags integration ./hub ./tun ./conn` | Go, user namespaces |
+| Tunnels in network namespaces (incl. live reload, `igctl peer`, the metrics exporter, interfaces deleted or set down by hand, a VRF deleted or created late) | `tests/hub-netns.sh` | Go, wg, user namespaces, socat or python3 (UAPI socket), curl or python3 (exporter); nft optional (anti-spoofing recipe); the host-name endpoint checks run only as a normal user (they need the script's own mount namespace) |
 | BGP bench with FRR | `tests/bgp/run.sh` | Go, wg, FRR, user namespaces |
 | Lint | `make lint` | Go, staticcheck |
 | Package install and upgrade | `make package && tests/package/install-deb.sh`, `tests/package/upgrade-deb.sh OLD.deb` | goreleaser, podman or docker |
@@ -138,6 +138,10 @@ For each scenario:
   `interguard reload hub`: the new MTU is set, and neither BGP session flaps (FRR's counts
   of established and dropped sessions do not change, and both have been up for longer than
   the time since the reload).
+- **f.** `ig-site1` is deleted on the hub (`ip link del`): the hub creates it again (new
+  interface index, MTU 1400, in `vrf-core` for the `vrf` scenario), its carrier (<= 5 s)
+  and BGP session (<= 60 s) come back, the restore is logged, and the session with site2
+  does not flap.
 
 For `multiwan`, run.sh checks:
 
@@ -165,7 +169,7 @@ c. site1 down (wireguard-go killed)
   [OK]     192.168.1.0/24 gone from site2 after 0.9 s (expected <= 3.5 s)
   [OK]     ig-site1 lost carrier (DeadTimeout 3 s) after 3.8 s (expected <= 5.5 s)
 ...
-62 OK, 0 ÉCHEC. Logs: /tmp/interguard-bgp-logs
+89 OK, 0 ÉCHEC. Logs: /tmp/interguard-bgp-logs
 ```
 
 The exit code is 0 only if every check passed.

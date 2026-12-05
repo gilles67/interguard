@@ -19,7 +19,10 @@
 #      BGP go down and site1's route disappears, each within its expected delay;
 #   d. after restarting it: everything comes back;
 #   e. reloading the hub with site1 changed (MTU) keeps site2's BGP session
-#      up, without a flap, and site1's too.
+#      up, without a flap, and site1's too;
+#   f. deleting ig-site1 on the hub (ip link del): the hub creates it again
+#      (MTU, VRF, addresses), site1's BGP session comes back, site2's does
+#      not flap.
 #
 # --shell builds the bench and opens a shell in it instead of running the
 # checks; the bench is torn down when the shell exits.
@@ -238,6 +241,27 @@ run_scenario() {
 	check "hub <-> site2 did not flap (established/dropped: $before2)" no_flap "$PEER2" "$before2"
 	check "hub <-> site1 did not flap either (MTU only)" no_flap "$PEER1" "$before1"
 	check "ping site1 -> site2 after the reload" ping_sites
+
+	echo "f. ig-site1 deleted on the hub (ip link del): created again"
+	local index1
+	ifindex() { ip -n hub -o link show "$1" 2>/dev/null | cut -d: -f1; }
+	index1=$(ifindex ig-site1)
+	before2=$(bgp_flaps hub "$PEER2" "$VRF")
+	start=$(now)
+	ip -n hub link del ig-site1
+	check "ig-site1 created again (new interface)" wait_until 5 eval \
+		'[[ -n $(ifindex ig-site1) && $(ifindex ig-site1) != "$index1" ]]'
+	check "ig-site1 has MTU 1400 again" wait_until 5 eval 'ip -n hub link show ig-site1 | grep -q "mtu 1400"'
+	if [[ -n $VRF ]]; then
+		check "ig-site1 in $VRF again" wait_until 5 eval 'ip -n hub -d link show ig-site1 | grep -q vrf_slave'
+	fi
+	observe "$start" 60 carrier_up bgp_up route_back_hub route_back_site2
+	within carrier_up 5 "ig-site1 got carrier back"
+	within bgp_up 60 "BGP with site1 Established again"
+	within route_back_site2 60 "192.168.1.0/24 on site2 again"
+	check "restore logged" grep -q "INFO: interface restored hub=hub interface=ig-site1 restored=interface" "$STATE/logs/hub-interguard.log"
+	check "hub <-> site2 did not flap (established/dropped: $before2)" no_flap "$PEER2" "$before2"
+	check "ping site1 -> site2 after the recreation" wait_until 10 ping_sites
 
 	"$here/teardown.sh"
 }

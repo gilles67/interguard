@@ -17,6 +17,9 @@
 # (PrivateKeyFile, PresharedKeyFile). The hub's keys come from igctl genkey /
 # pubkey, cross-checked with wg; the sites, standard WireGuard, use wg.
 #
+# Outside changes: t-a deleted, set down, an address removed; vrf-core
+# deleted and created again; a second hub started before its VRF exists.
+#
 # A third site, d (ns d, veth 10.0.4.0/24), is not in the config file: igctl
 # adds it live, changes its address and removes it; then a reload brings the
 # hub back to the file.
@@ -555,6 +558,82 @@ check "igctl reload: t-d deleted" wait_for eval '! link_exists t-d'
 check "igctl reload: t-b back to MTU 1420" sh -c "ip -n $nsh link show t-b | grep -q 'mtu 1420'"
 check "igctl reload: logged as outside the config file" grep -qE "^INFO: reload: peer removed hub=$hub interface=t-d peer=[^ ]+ reason=\"added outside the config file\"$" "$tmp/hub.log"
 check "igctl reload: a untouched" test "$(nh cat /sys/class/net/t-a/ifindex)" = "$a_index"
+
+# Outside changes (docs/operations.md, "What the hub restores"): a deleted
+# interface is created again, its session kept; one set down by hand is left
+# down until igctl peer set --up; a deleted overlay VRF keeps its interfaces
+# down, without addresses, until it exists again.
+a_hs=$(wg show "$hub" latest-handshakes | awk -v k="$(cat "$tmp/a.pub")" '$1 == k { print $2 }')
+nh ip link del t-a
+check "restore: t-a deleted by hand is created again" wait_for eval \
+	'link_exists t-a && test "$(nh cat /sys/class/net/t-a/ifindex)" != "$a_index"'
+check "restore: logged" wait_for grep -qF "INFO: interface restored hub=$hub interface=t-a restored=interface found=\"interface deleted\"" "$tmp/hub.log"
+check "restore: t-a gets carrier again" wait_for has_carrier t-a
+check "restore: hub -> a again" nh $ping4 192.168.10.2
+check "restore: IPv6 link-local hub -> a again" nh $ping6 fe80::2%t-a
+check "restore: same session (no new handshake)" test \
+	"$(wg show "$hub" latest-handshakes | awk -v k="$(cat "$tmp/a.pub")" '$1 == k { print $2 }')" = "$a_hs"
+nh ip addr del 192.168.10.1/30 dev t-a
+check "restore: address removed by hand is back" wait_for eval "ip -n $nsh addr show t-a | grep -q 192.168.10.1/30"
+check "restore: metric counts 2 restores" eval \
+	'scrape >"$tmp/m3" && test "$(metric "$tmp/m3" interguard_interface_restores_total t-a)" = 2'
+
+nh ip link set t-a down
+sleep 1
+check_not "admin down: t-a left down" sh -c "ip -n $nsh link show t-a | grep -q ',UP'"
+check "admin down: logged" grep -qF "WARNING: interface set down by hand: left down hub=$hub interface=t-a" "$tmp/hub.log"
+check "admin down: interguard status" sh -c "'$interguard' status $hub | grep -E '^  t-a +admin down '"
+check "admin down: igctl show" sh -c "'$igctl' show $hub | grep -A3 '^  interface: t-a$' | grep -q '^  link: admin down'"
+check "admin down: igctl peer set --up" "$igctl" peer set "$hub" --interface a --up
+check "admin down: t-a up again" wait_for eval "ip -n $nsh link show t-a | grep -q ',UP'"
+check "admin down: hub -> a again" wait_for nh $ping4 192.168.10.2
+check "admin down: IPv6 address restored" nh $ping6 fe80::2%t-a
+
+nh ip link del vrf-core
+check "VRF deleted: t-b kept down" wait_for eval "! ip -n $nsh link show t-b | grep -q ',UP'"
+check "VRF deleted: t-b has no address" wait_for eval "! ip -n $nsh addr show t-b | grep -q inet"
+check_not "VRF deleted: no route through t-b in any table" sh -c "ip -n $nsh route show table all | grep -q 'dev t-b'"
+check "VRF deleted: logged" wait_for grep -qF "WARNING: VRF missing: interface kept down hub=$hub interface=t-b vrf=vrf-core" "$tmp/hub.log"
+check "VRF deleted: status gives the reason" sh -c "'$interguard' status $hub | grep -q 'down (VRF vrf-core missing)'"
+check "VRF deleted: t-a untouched" nh $ping4 192.168.10.2
+ip -n "$nsh" link add vrf-core type vrf table 100
+ip -n "$nsh" link set vrf-core up
+check "VRF back: t-b in vrf-core again" wait_for eval "ip -n $nsh -d link show t-b | grep -q 'vrf_slave table 100'"
+check "VRF back: logged" wait_for grep -qF "INFO: VRF present: interface enslaved and up hub=$hub interface=t-b vrf=vrf-core" "$tmp/hub.log"
+check "VRF back: t-b gets carrier" wait_for has_carrier t-b
+check "VRF back: hub -> b" wait_for nh $ping4 -I vrf-core 192.168.20.2
+check "VRF back: IPv6 link-local hub -> b" nh $ping6 fe80::2%t-b
+a_index=$(nh cat /sys/class/net/t-a/ifindex)
+
+# A second hub whose VRF does not exist yet: it starts, its interface waits
+# down, and comes up in the VRF once created.
+hub2=${hub}v
+cat >"$tmp/conf/$hub2.conf" <<EOF
+[Hub]
+PrivateKeyFile = ../hub.key
+ListenPort = 51830
+Prefix = v-
+
+[Peer]
+PublicKey = $(wg genkey | wg pubkey)
+Interface = x
+Address = 192.168.60.1/30
+VRF = vrf-late
+EOF
+INTERGUARD_CONFIG_DIR=$tmp/conf ip netns exec "$nsh" "$interguard" -f "$hub2" >"$tmp/hub2.log" 2>&1 &
+pids+=($!)
+hub2_pid=$!
+check "missing VRF at start: the hub starts, v-x exists" wait_for link_exists v-x
+check "missing VRF at start: v-x down, no address" eval "! ip -n $nsh link show v-x | grep -q ',UP' && ! ip -n $nsh addr show v-x | grep -q inet"
+check "missing VRF at start: logged" wait_for grep -qF "WARNING: VRF missing: interface kept down hub=$hub2 interface=v-x vrf=vrf-late" "$tmp/hub2.log"
+check "missing VRF at start: carrier reason" sh -c "'$interguard' status $hub2 | grep -q 'down (VRF vrf-late missing)'"
+ip -n "$nsh" link add vrf-late type vrf table 101
+ip -n "$nsh" link set vrf-late up
+check "VRF created: v-x up in vrf-late" wait_for eval "ip -n $nsh -d link show v-x | grep -q 'vrf_slave table 101' && ip -n $nsh link show v-x | grep -q ',UP'"
+check "VRF created: v-x has its address" wait_for eval "ip -n $nsh addr show v-x | grep -q 192.168.60.1/30"
+kill "$hub2_pid"
+wait "$hub2_pid" || true
+ip -n "$nsh" link del vrf-late
 
 # Removing a peer deletes its interface only.
 wg set "$hub" peer "$(cat "$tmp/a.pub")" remove
