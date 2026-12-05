@@ -52,6 +52,9 @@
 #
 # Usage: tests/hub-netns.sh [INTERGUARD [WIREGUARD-GO [IGCTL]]]
 #
+# IG_TEST_LOGS=DIR keeps the logs (hub, peers, exporter) and the state of the
+# namespaces in DIR, for CI to keep them when a check fails.
+#
 # Without arguments, interguard and igctl are built from this tree and wireguard-go from
 # the upstream/master branch (git remote "upstream"). Needs Go, wg (from
 # wireguard-tools), ip, ping, and socat or python3 (to talk to the UAPI
@@ -86,10 +89,22 @@ failed=0
 
 cleanup() {
 	set +e
+	if [[ -n ${IG_TEST_LOGS:-} ]]; then
+		mkdir -p "$IG_TEST_LOGS"
+		for ns in "$nsh" "$nsa" "$nsb" "$nsd"; do
+			echo "=== $ns"
+			ip -n "$ns" -d link show
+			ip -n "$ns" addr show
+			ip -n "$ns" route show table all
+		done >"$IG_TEST_LOGS/ip-state.txt" 2>&1
+	fi
 	for pid in "${pids[@]}"; do
 		kill "$pid" 2>/dev/null
 	done
 	wait 2>/dev/null
+	if [[ -n ${IG_TEST_LOGS:-} ]]; then
+		cp "$tmp"/*.log "$tmp"/*.out "$IG_TEST_LOGS/" 2>/dev/null
+	fi
 	for ns in "$nsh" "$nsa" "$nsb" "$nsd"; do
 		ip netns del "$ns" 2>/dev/null
 	done
@@ -295,9 +310,9 @@ Address = 192.168.20.1/30, fe80::1/64
 EOF
 "$interguard" check "$tmp/conf/$hub.conf" >"$tmp/check.out" 2>"$tmp/check.err"
 
-# umask 022, systemd's default for the unit: the security checks expect the
+# umask 077, the UMask of interguard@.service: the security checks expect the
 # modes the hub's files have in production.
-(umask 022 && INTERGUARD_CONFIG_DIR=$tmp/conf LOG_LEVEL=verbose \
+(umask 077 && INTERGUARD_CONFIG_DIR=$tmp/conf LOG_LEVEL=verbose \
 	exec ip netns exec "$nsh" "$interguard" -f "$hub") >"$tmp/hub.log" 2>&1 &
 pids+=($!)
 hub_pid=$!
@@ -397,10 +412,12 @@ check "logs filter on keys (interface=t-a)" grep -q " interface=t-a " "$tmp/hub.
 sock=/run/wireguard/$hub.sock
 mode() { stat -c '%u %a %F' "$1"; }
 check "security: UAPI socket owned by root, mode 700" test "$(mode "$sock")" = "0 700 socket"
-check "security: /run/wireguard owned by root, mode 755" test "$(mode /run/wireguard)" = "0 755 directory"
-check "security: /run/interguard owned by root, mode 755" test "$(mode /run/interguard)" = "0 755 directory"
-check "security: lock file owned by root, mode 644, holds the hub's PID" eval \
-	'test "$(mode /run/interguard/$hub.lock)" = "0 644 regular file" && test "$(cat /run/interguard/$hub.lock)" = "$hub_pid"'
+# /run/wireguard is shared with wg: created by whoever comes first (here the
+# script, 755); never writable by others.
+check "security: /run/wireguard owned by root, not writable by others" sh -c "stat -c '%u %a' /run/wireguard | grep -qE '^0 7[0-5][0-5]\$'"
+check "security: /run/interguard owned by root, mode 700" test "$(mode /run/interguard)" = "0 700 directory"
+check "security: lock file owned by root, mode 600, holds the hub's PID" eval \
+	'test "$(mode /run/interguard/$hub.lock)" = "0 600 regular file" && test "$(cat /run/interguard/$hub.lock)" = "$hub_pid"'
 check_not "security: nothing else in /run/interguard" sh -c "ls -A /run/interguard | grep -v '^$hub\.lock\$'"
 # A non-root user: nobody (65534), if this namespace has it.
 as_nobody() { setpriv --reuid=65534 --regid=65534 --clear-groups "$@"; }

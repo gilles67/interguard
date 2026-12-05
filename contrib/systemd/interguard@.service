@@ -50,10 +50,41 @@ ProtectSystem=full
 ProtectHome=yes
 PrivateTmp=yes
 ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
 LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
-# Not set on purpose: ProtectControlGroups (ip vrf exec creates a cgroup) and
-# PrivateDevices (the hub opens /dev/net/tun).
+# Devices: /dev/net/tun only (and the pseudo devices such as /dev/null).
+DevicePolicy=closed
+DeviceAllow=/dev/net/tun rw
+# System calls: what services use, plus bpf() for ip vrf exec's program.
+SystemCallArchitectures=native
+SystemCallFilter=@system-service bpf
+# /run/interguard and /run/wireguard: root only.
+UMask=0077
+# Tested by tests/package/install-deb.sh (two hubs with a session, reload,
+# restore, exporter; ip vrf exec where the container allows it), which also
+# checks the exposure score (tests/package/exposure-max).
+#
+# Not set on purpose:
+#   ProtectControlGroups  ip vrf exec creates a cgroup and attaches a BPF
+#                         program to it
+#   ProtectKernelTunables makes /sys read-only, /sys/fs/cgroup included: the
+#                         same
+#   PrivateDevices        the hub opens /dev/net/tun (the device ACL above
+#                         allows it and nothing else)
+#   ProcSubset=pid        no gain in the exposure score, and ip vrf exec could
+#                         not be tested with it (the hub alone works)
+#   User=, DynamicUser=   the UAPI socket stays root's, as wg expects; the
+#                         capabilities above are all the hub has
+#   PrivateUsers=, PrivateNetwork=, IPAddressDeny=  the hub configures the
+#                         host's interfaces and talks to any peer address
 
 [Install]
 WantedBy=multi-user.target

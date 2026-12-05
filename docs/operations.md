@@ -162,6 +162,26 @@ When a restart is needed, on a multi-WAN router, restart one hub at a time and w
 BGP sessions to come back before the next. The other WAN carries the traffic in the
 meantime.
 
+### Hardening of the units
+
+Both units run as root (the UAPI sockets are root's, as `wg` expects) with only the
+capabilities they need, and systemd's sandboxing: read-only system, no access to `/home`,
+a private `/tmp`, a device allow list (`/dev/net/tun` for the hub, none for the exporter),
+a system call filter (`@system-service`, plus `bpf()` for `ip vrf exec`), no namespaces,
+no writable and executable memory, `UMask=0077`. Each unit lists, in comments, the
+directives left out and why: `ip vrf exec` creates a cgroup and attaches a BPF program to
+it, so `ProtectControlGroups` and `ProtectKernelTunables` stay off.
+
+```sh
+systemd-analyze security interguard@wan1.service      # 2.7 OK
+systemd-analyze security interguard-exporter.service  # 2.7 OK
+```
+
+The package test checks these scores (`tests/package/exposure-max`). If you add a
+drop-in (`systemctl edit interguard@wan1`) that loosens the sandbox, `systemd-analyze
+security` shows what it costs. If a hub dies with `status=31/SYS` in `systemctl status`, a
+system call was refused by the filter: please report it, with the journal.
+
 ## Changing the configuration
 
 Most changes apply live, without a restart: the other sites keep their interface, tunnel
@@ -819,12 +839,11 @@ both (`sysctl -a 2>/dev/null | grep '\.rp_filter'`).
 | --- | --- | --- |
 | `/etc/interguard/` | root, 700 | configs, keys: `interguard check` warns about a file group or others can read, and about a key file outside this directory |
 | `/run/wireguard/HUB.sock` | root, 700 | the UAPI socket: only root can configure or read a hub (`igctl`, `wg`) |
-| `/run/wireguard/` | root, 755 | |
-| `/run/interguard/` | root, 755 | no secret: `HUB.lock` (644, the hub's PID) and `HUB.reload` (644, the last reload's result) |
+| `/run/wireguard/` | root, 700 when the hub creates it (755 when wg-quick did first) | |
+| `/run/interguard/` | root, 700 | no secret: `HUB.lock` (600, the hub's PID) and `HUB.reload` (644, the last reload's result) |
 
-The modes under `/run` are those with systemd's default umask (022); a stricter umask
-makes them stricter, never looser. `tests/hub-netns.sh` checks them, and that a non-root
-user cannot connect to the socket.
+These are the modes with the unit's `UMask=0077`. `tests/hub-netns.sh` checks them, and
+that a non-root user cannot connect to the socket.
 
 ## Upgrade
 

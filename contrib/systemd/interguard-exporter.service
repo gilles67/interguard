@@ -54,8 +54,22 @@ RestrictNamespaces=yes
 SystemCallArchitectures=native
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 UMask=0077
-# Not set on purpose: ProtectControlGroups and ProtectKernelTunables
-# (ip vrf exec creates a cgroup and attaches a BPF program to it).
+# igctl reads /proc/PID/cgroup of the hubs (their WAN VRF): same user, kept.
+ProtectProc=invisible
+DevicePolicy=closed
+# System calls: what services use, plus bpf() for ip vrf exec's program.
+SystemCallFilter=@system-service bpf
+# Tested by tests/package/install-deb.sh, which also checks the exposure
+# score (tests/package/exposure-max).
+#
+# Not set on purpose:
+#   ProtectControlGroups, ProtectKernelTunables  ip vrf exec creates a cgroup
+#                         and attaches a BPF program to it
+#   User=, DynamicUser=, PrivateUsers=  igctl reads the hubs' UAPI sockets,
+#                         which are root's (mode 700)
+#   PrivateNetwork=, IPAddressDeny=  it serves HTTP on LISTEN
+#   ProcSubset=pid        no gain in the exposure score, and ip vrf exec could
+#                         not be tested with it
 
 [Install]
 WantedBy=multi-user.target

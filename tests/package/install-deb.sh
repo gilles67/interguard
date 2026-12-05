@@ -11,7 +11,8 @@
 # started, that a hub starts and stops, and that removal and purge clean up.
 #
 # Needs podman (rootless is fine) or docker. Build the package first with
-# `make package`; by default the amd64 .deb in dist/ is used. The image is
+# `make package`; by default the amd64 .deb in dist/ is used. IG_TEST_LOGS=DIR
+# keeps the container's journal and network state in DIR. The image is
 # Debian 13 (trixie); set IMAGE to try another one, e.g. debian:bookworm-slim.
 
 set -eu
@@ -50,16 +51,30 @@ echo "Building the test image from $IMAGE (systemd)..."
 FROM $IMAGE
 ENV DEBIAN_FRONTEND=noninteractive
 # Package lists are kept: apt must find the package's dependencies.
-RUN apt-get update && apt-get install -y -q --no-install-recommends systemd systemd-sysv dbus
+RUN apt-get update && apt-get install -y -q --no-install-recommends systemd systemd-sysv dbus iputils-ping iproute2
 CMD ["/sbin/init"]
 EOT
 
 echo "Starting a container with systemd..."
 # NET_ADMIN and /dev/net/tun let the hub create its interfaces in the
 # container's own network namespace.
-"$ENGINE" run -d --name "$NAME" --cap-add NET_ADMIN --device /dev/net/tun \
+# IG_PKG_PRIVILEGED=1 (CI, rootful podman): --privileged, so that ip vrf exec
+# can load its cgroup BPF program and the WAN VRF checks run.
+extra=()
+[[ ${IG_PKG_PRIVILEGED:-} == 1 ]] && extra=(--privileged)
+"$ENGINE" run -d --name "$NAME" --cap-add NET_ADMIN --device /dev/net/tun "${extra[@]}" \
 	-v "$DEB:/tmp/interguard.deb:ro" "$TAG" >/dev/null
-trap '"$ENGINE" rm -f "$NAME" >/dev/null 2>&1 || true; rm -f "$OUT"' EXIT
+finish() {
+	if [[ -n ${IG_TEST_LOGS:-} ]]; then
+		mkdir -p "$IG_TEST_LOGS"
+		in_ct journalctl --no-pager >"$IG_TEST_LOGS/journal.txt" 2>&1
+		in_sh 'ip -d link show; ip addr show; ip route show table all; ls -la /run/interguard /run/wireguard' \
+			>"$IG_TEST_LOGS/ip-state.txt" 2>&1
+	fi
+	"$ENGINE" rm -f "$NAME" >/dev/null 2>&1 || true
+	rm -f "$OUT"
+}
+trap finish EXIT
 for _ in $(seq 30); do
 	state=$(in_ct systemctl is-system-running 2>/dev/null || true)
 	[[ $state == running || $state == degraded ]] && break
@@ -91,6 +106,18 @@ check "copyright installed, NOTICE in the package" in_sh \
 	'ls /usr/share/doc/interguard/copyright && dpkg -L interguard | grep -qx /usr/share/doc/interguard/NOTICE'
 check "no hub was started by the install" in_sh '[ -z "$(systemctl list-units --plain --no-legend "interguard@*")" ]'
 
+# Exposure of the units (systemd-analyze security), at most the score kept in
+# tests/package/exposure-max. The tables are printed for the log.
+while read -r unit max; do
+	[[ -z ${unit:-} || $unit == \#* ]] && continue
+	in_ct systemd-analyze security --no-pager "$unit" >"$OUT.security" 2>&1 || true
+	sed 's/^/           /' "$OUT.security"
+	score=$(sed -n 's/.*Overall exposure level for .*: \([0-9.]*\).*/\1/p' "$OUT.security")
+	check "exposure of $unit: ${score:-unknown} (at most $max)" \
+		awk -v s="$score" -v m="$max" 'BEGIN { exit !(s != "" && s + 0 <= m + 0) }'
+done <"$REPO_DIR/tests/package/exposure-max"
+rm -f "$OUT.security"
+
 # A real hub, from the packaged example with fresh keys, without a WAN VRF.
 in_sh 'cd /etc/interguard && (umask 077; igctl genkey > wan1.key) &&
 	sed -e "s|<public key of the paris site>|$(igctl genkey | igctl pubkey)|" hub.conf.example >test.conf && chmod 600 test.conf'
@@ -117,6 +144,73 @@ check "the exporter runs igctl without any capability" in_sh \
 	'grep -qx "CapEff:	0000000000000000" /proc/$(systemctl show -p MainPID --value interguard-exporter)/status'
 check "igctl metrics" in_sh 'igctl metrics test | grep -q "^interguard_peer_carrier_up{hub=\"test\",interface=\"w1-paris\","'
 check "systemctl stop removes the interface" in_sh 'systemctl stop interguard@test && ! ip link show w1-paris'
+
+# The hub under its hardened unit (seccomp filter, MemoryDenyWriteExecute,
+# device ACL...), doing real work: two hubs, ha and hb, each with its
+# interface in its own overlay VRF, so that a ping crosses the tunnel; a live
+# reload; an interface deleted by hand and restored; the exporter reading
+# them. Any system call the filter misses kills the hub (SIGSYS).
+echo "Hardened units at work (two hubs with a session):"
+in_sh 'set -e; cd /etc/interguard; umask 077
+	ip link set lo up
+	for v in a:101 b:102; do ip link add vrf-${v%:*} type vrf table ${v#*:}; ip link set vrf-${v%:*} up; done
+	igctl genkey >ha.key; igctl genkey >hb.key
+	cat >ha.conf <<EOF
+[Hub]
+PrivateKeyFile = ha.key
+ListenPort = 51831
+Prefix = a-
+OverlayVRF = vrf-a
+
+[Peer]
+PublicKey = $(igctl pubkey <hb.key)
+Endpoint = 127.0.0.1:51832
+PersistentKeepalive = 1
+Interface = b
+Address = 10.255.9.0/31
+EOF
+	cat >hb.conf <<EOF
+[Hub]
+PrivateKeyFile = hb.key
+ListenPort = 51832
+Prefix = b-
+OverlayVRF = vrf-b
+
+[Peer]
+PublicKey = $(igctl pubkey <ha.key)
+Endpoint = 127.0.0.1:51831
+PersistentKeepalive = 1
+Interface = a
+Address = 10.255.9.1/31
+EOF'
+check "systemctl start interguard@ha interguard@hb" in_ct systemctl start interguard@ha interguard@hb
+check "handshake: a-b gets carrier" in_sh 'for i in $(seq 50); do igctl show ha | grep -qx "  carrier: up" && exit 0; sleep 0.2; done; exit 1'
+check "ping through the tunnel (vrf-a -> vrf-b)" in_ct ping -c 3 -i 0.2 -W 2 -I vrf-a 10.255.9.1
+check "big packets too (1400 bytes)" in_ct ping -c 3 -i 0.2 -W 2 -s 1372 -I vrf-a 10.255.9.1
+in_sh 'sed -i "s/^Address = 10.255.9.0\/31/&\nMTU = 1380/" /etc/interguard/ha.conf'
+check "systemctl reload interguard@ha applies a change live" in_sh 'systemctl reload interguard@ha && ip link show a-b | grep -q "mtu 1380"'
+check "an interface deleted by hand is restored" in_sh 'ip link del b-a && for i in $(seq 50); do ip link show b-a 2>/dev/null | grep -q ",UP" && exit 0; sleep 0.1; done; exit 1'
+check "ping again after the restore" in_sh 'for i in $(seq 10); do ping -c 1 -W 1 -I vrf-a 10.255.9.1 >/dev/null && exit 0; done; exit 1'
+check "interguard status (both hubs)" in_sh 'interguard status ha hb | grep -c " up " | grep -qx 2'
+check "the exporter reads both hubs" in_sh "systemctl restart interguard-exporter; sleep 1; bash -c '$scrape' | grep -q 'interguard_peer_carrier_up{hub=\"hb\",interface=\"b-a\"'"
+
+# A hub in a WAN VRF goes through ip vrf exec, which loads a cgroup BPF
+# program: possible only where the container may (rootful, CAP_BPF and
+# CAP_SYS_ADMIN, as in CI's tests.yml); skipped otherwise.
+if in_sh 'ip link add vrf-w type vrf table 103 && ip link set vrf-w up && ip vrf exec vrf-w true' >/dev/null 2>&1; then
+	in_sh 'cd /etc/interguard && sed -e "s/^ListenPort = 51831/ListenPort = 51833/" -e "s/^Prefix = a-/Prefix = w-/" ha.conf >hw.conf && echo WAN_VRF=vrf-w >hw.env'
+	check "interguard@hw starts with WAN_VRF (ip vrf exec under the unit)" in_sh 'systemctl start interguard@hw && sleep 1 && systemctl is-active interguard@hw'
+	check "its socket is in vrf-w" in_sh 'ss -uanp | grep -q "%vrf-w:51833"'
+	check "interguard status shows the WAN VRF" in_sh 'interguard status hw | grep -q "(WAN VRF vrf-w)"'
+	check "the exporter labels it" in_sh "bash -c '$scrape' | grep -q 'interguard_hub_info{hub=\"hw\",.*wan_vrf=\"vrf-w\"'"
+	in_ct systemctl stop interguard@hw
+else
+	echo "  SKIP     ip vrf exec under the unit (this container may not load cgroup BPF programs)"
+fi
+check "no system call refused (no SIGSYS, no seccomp audit line)" in_sh \
+	'! journalctl --no-pager -u "interguard*" | grep -Ei "SIGSYS|status=31|bad system call|seccomp"'
+check "both hubs still active" in_ct systemctl is-active interguard@ha interguard@hb
+in_ct systemctl stop interguard@ha interguard@hb
 
 # Upgrade path: reinstalling the same package must not start anything.
 in_ct systemctl start interguard@test

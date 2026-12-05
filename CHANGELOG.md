@@ -32,6 +32,9 @@ All notable changes to InterGuard are listed here. The format follows
   the UAPI socket and of `/run/interguard`, a non-root user refused by the socket, the
   nftables anti-spoofing recipe loaded from `docs/operations.md` (IPv6 now checked too).
   `docs/operations.md` lists the expected modes ("Files and permissions").
+- Root tests in GitHub Actions on every push to `main`, on pull requests that touch the
+  code, and every night: integration tests, `tests/hub-netns.sh`, the BGP bench (one job
+  per scenario), the package install test; logs kept as artifacts when one fails.
 - Automated security checks in GitHub Actions: govulncheck on every push and every
   night, gosec (blocking on InterGuard's own code), fuzzing of the config parser, the key
   decoding, UAPI `set=1` and `igctl pubkey` (30 s per target on every push, 30 minutes
@@ -47,6 +50,13 @@ All notable changes to InterGuard are listed here. The format follows
 - `igctl metrics` never writes a label without its value, and `interguard status --json`
   and `igctl show --json` fail (exit status 1) when the output cannot be written.
 - GitHub Actions: every action pinned by commit SHA, and token permissions set per job.
+- **Hardened systemd units.** `interguard@.service` gets a system call filter, a device
+  allow list (`/dev/net/tun`), `MemoryDenyWriteExecute`, `RestrictNamespaces`,
+  `ProtectClock`, `ProtectKernelLogs`, `ProtectHostname`, `ProtectProc=invisible`,
+  `UMask=0077` and more: its `systemd-analyze security` exposure goes from 5.9 to 2.7.
+  The exporter's goes from 4.2 to 2.7. `/run/interguard` is now mode 700 and its lock
+  files 600. A drop-in that needs more must loosen these explicitly
+  (`docs/operations.md`, "Hardening of the units").
 - **A missing overlay VRF no longer stops the hub.** The interface is kept down, without
   addresses and out of any VRF (so nothing leaks into the main table), with carrier down
   (`VRF vrf-core missing`), and comes up in the VRF as soon as it exists; the same when

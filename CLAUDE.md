@@ -144,6 +144,13 @@ Landed so far:
   `security:` checks of `tests/hub-netns.sh` (modes, non-root socket access, anti-spoofing
   recipe from the doc). `unknown_peer_handshakes` counter: one-line hook in
   `device/noise-protocol.go`.
+- Root tests in CI (0.3.0): `tests.yml` on push, pull requests (path filters) and nightly;
+  BGP bench as a matrix of scenarios (keep `options:` in sync with `tests/bgp/run.sh`);
+  `IG_TEST_LOGS` keeps logs for artifacts. Units hardened (system call filter, device
+  allow list, `UMask=0077`...), exposure checked against `tests/package/exposure-max` by
+  `tests/package/install-deb.sh`, which runs two hubs under their units
+  (`IG_PKG_PRIVILEGED=1` adds `ip vrf exec` under the unit, rootful only). Every directive
+  left out has a comment in the unit saying why.
 
 Next steps up to 1.0.0 are in
 [`docs/roadmap.md`](docs/roadmap.md).

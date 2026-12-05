@@ -1,0 +1,6 @@
+# Highest exposure score allowed for each unit, as printed by
+# `systemd-analyze security UNIT` (0.0 best, 10.0 worst). Checked by
+# tests/package/install-deb.sh after installing the .deb. Lower these when the
+# units get stricter; never raise them without saying why in the commit.
+interguard@wan1.service 2.7
+interguard-exporter.service 2.7

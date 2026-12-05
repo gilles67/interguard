@@ -338,6 +338,16 @@ administrator sees:
 - `iproute2` comes with the package, `wireguard-tools` is not needed, `interguard version`
   and `igctl version` work, both binaries are static;
 - `systemctl cat interguard@` and `systemd-analyze verify` on the unit;
+- `systemd-analyze security` on `interguard@wan1.service` and
+  `interguard-exporter.service`: the tables are printed, and the exposure scores must not
+  exceed those in `tests/package/exposure-max` (lower them there when the units get
+  stricter);
+- the hardened units at work: two hubs under their units, each with its interface in its
+  own overlay VRF, complete a handshake and carry pings (small and 1400 bytes); a live
+  reload, an interface deleted and restored, the exporter reading both, and no system call
+  refused (seccomp) in the journal. With `IG_PKG_PRIVILEGED=1` (rootful podman, as in CI),
+  a hub with `WAN_VRF` also starts through `ip vrf exec` under the unit; rootless, that
+  check is skipped (no cgroup BPF program in a user namespace);
 - `/etc/interguard` is mode 700 with the examples as conffiles, and nothing started;
 - a hub made from the packaged example, with keys from `igctl genkey`, starts with
   `systemctl enable --now`, creates its interface, answers `interguard status` and
@@ -375,10 +385,17 @@ GitHub Actions, in `.github/workflows/`:
 | `security.yml` | every night, and by hand | govulncheck, and 30 minutes of fuzzing per target |
 | `codeql.yml` | every push to `main`, every pull request, every Monday | CodeQL code scanning |
 | `release.yml` | a `v*` tag is pushed | the release build, published as a **draft** GitHub Release (see below) |
-| `tests.yml` | by hand: Actions > Root tests > Run workflow | as root: integration tests, `tests/hub-netns.sh`, the BGP bench (with the real `ip vrf exec`), and the package install test; bench logs are kept as an artifact |
+| `tests.yml` ("Root tests") | every push to `main` and every pull request that touch Go code, `tests/`, `contrib/`, `examples/` or the workflows; every night; by hand (Actions > Root tests > Run workflow, with a choice of bench scenario) | as root, in parallel jobs: integration tests, `tests/hub-netns.sh`, the BGP bench (one job per scenario, with the real `ip vrf exec`), and the package install test (hardened units, exposure scores, `ip vrf exec` under the unit in a privileged container) |
 
-The root tests are not run on every push: they need `sudo`, FRR from deb.frrouting.org,
-and a few minutes.
+When a root test fails, its job keeps the logs as an artifact: `netns-logs` (hub, peers,
+exporter, the namespaces' `ip` state), `bgp-logs-SCENARIO` (FRR, hubs, sites,
+`ip-state.txt`), `package-logs` (the container's journal and `ip` state). Locally,
+`IG_TEST_LOGS=DIR` keeps the same files for `tests/hub-netns.sh` and
+`tests/package/install-deb.sh`.
+
+The scenario list of the manual run (`options:` in `tests.yml`) must be kept in sync with
+the scenarios of `tests/bgp/run.sh`; push and nightly runs take every scenario of the
+matrix in the same file.
 
 Every workflow starts with no token permission (`permissions: {}`) and each job asks only
 for what it needs. Actions are pinned by commit, with the version in a comment
