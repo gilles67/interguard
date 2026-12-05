@@ -136,6 +136,9 @@ uplink fails.
 8. Packaging and first release (0.1.0): static binaries, .deb/.rpm, systemd unit, CI and
    draft releases on GitHub. **Done** ([operations.md](operations.md)).
 
+The plan from 0.1.0 to a stable 1.0.0 (live reload, `igctl`, robustness, performance,
+freeze) is in [roadmap.md](roadmap.md).
+
 ## Caveats
 
 - Compatibility: the remote side can stay a standard WireGuard (kernel or wireguard-go). It

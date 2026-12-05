@@ -71,7 +71,8 @@ Landed so far:
   Actions in `.github/workflows/` (`ci.yml`, `release.yml` with draft releases, manual
   `tests.yml` for root tests), `tests/package/install-deb.sh`.
 
-Not done yet: UAPI set extension keys, `igctl`.
+Not done yet: UAPI set extension keys, `igctl`. Next steps up to 1.0.0 are in
+[`docs/roadmap.md`](docs/roadmap.md).
 
 To pull upstream fixes: `git fetch upstream && git merge upstream/master`, then rewrite any
 new `golang.zx2c4.com/wireguard` imports to the InterGuard module path.
@@ -173,6 +174,7 @@ Note: on the dev machine `app0`, Go is installed in `~/.local/go` (PATH set in
 
 - [`README.md`](README.md): what it is, quick start for users.
 - [`docs/design.md`](docs/design.md): design, rationale and implementation plan.
+- [`docs/roadmap.md`](docs/roadmap.md): versions from 0.2.0 to 1.0.0 and what 1.0.0 promises.
 - [`docs/configuration.md`](docs/configuration.md): config file and UAPI keys (draft).
 - [`docs/testing.md`](docs/testing.md): test levels, the FRR BGP bench (`tests/bgp/`).
 - [`docs/multi-wan.md`](docs/multi-wan.md): one hub per WAN VRF, systemd, WAN preference.
