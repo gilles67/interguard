@@ -15,6 +15,9 @@
 #   mesh     three InterGuard routers with two WANs each, examples/mesh as it
 #            is (setup-mesh.sh); see run_mesh for its checks
 #   mesh-unnumbered  the same with BGP unnumbered (ROUTER/frr-unnumbered.conf)
+#   flood    the multiwan setup, hub wan1 flooded with handshake initiations
+#            (tests/flood) and the nftables recipes of docs/operations.md,
+#            "Protecting the UDP port"; see run_flood for its checks
 #
 # The list of scenarios is also in .github/workflows/tests.yml (options of
 # the manual run, and the matrix): keep them in sync.
@@ -43,14 +46,14 @@ here=$(cd "$(dirname "$0")" && pwd)
 source "$here/lib.sh"
 
 args=("$@") # the loop below consumes them; env.sh needs them again
-ALL_SCENARIOS=(default vrf multiwan mesh mesh-unnumbered)
+ALL_SCENARIOS=(default vrf multiwan mesh mesh-unnumbered flood)
 scenarios=("${ALL_SCENARIOS[@]}")
 shell=false
 while (($#)); do
 	case "$1" in
 	--scenario)
 		case "${2:-}" in
-		default | vrf | multiwan | mesh | mesh-unnumbered) scenarios=("$2") ;;
+		default | vrf | multiwan | mesh | mesh-unnumbered | flood) scenarios=("$2") ;;
 		all) scenarios=("${ALL_SCENARIOS[@]}") ;;
 		*) die "--scenario takes ${ALL_SCENARIOS[*]} or all" ;;
 		esac
@@ -60,7 +63,7 @@ while (($#)); do
 		shell=true
 		shift
 		;;
-	*) die "usage: $0 [--scenario default|vrf|multiwan|mesh|mesh-unnumbered|all] [--shell]" ;;
+	*) die "usage: $0 [--scenario default|vrf|multiwan|mesh|mesh-unnumbered|flood|all] [--shell]" ;;
 	esac
 done
 
@@ -85,7 +88,7 @@ if $shell; then
 	scenario=${scenarios[0]}
 	case $scenario in
 	vrf) "$here/setup.sh" --vrf || exit 1 ;;
-	multiwan) "$here/setup-multiwan.sh" || exit 1 ;;
+	multiwan | flood) "$here/setup-multiwan.sh" || exit 1 ;;
 	mesh) "$here/setup-mesh.sh" || exit 1 ;;
 	mesh-unnumbered) "$here/setup-mesh.sh" --unnumbered || exit 1 ;;
 	*) "$here/setup.sh" || exit 1 ;;
@@ -175,6 +178,7 @@ run_scenario() {
 		echo "=== Scenario vrf: ig-site1 and ig-site2 in VRF vrf-core on the hub, BGP in that VRF"
 		"$here/setup.sh" --vrf >/dev/null || {
 			ko "setup failed"
+			"$here/teardown.sh" # leave nothing behind for the next scenario
 			return
 		}
 	else
@@ -182,6 +186,7 @@ run_scenario() {
 		echo "=== Scenario default: peer interfaces and BGP in the hub's default VRF"
 		"$here/setup.sh" >/dev/null || {
 			ko "setup failed"
+			"$here/teardown.sh" # leave nothing behind for the next scenario
 			return
 		}
 	fi
@@ -332,6 +337,7 @@ run_multiwan() {
 	echo "=== Scenario multiwan: hubs wan1 and wan2 in WAN VRFs, paris and lyon over both WANs"
 	"$here/setup-multiwan.sh" >/dev/null || {
 		ko "setup failed"
+		"$here/teardown.sh" # leave nothing behind for the next scenario
 		return
 	}
 
@@ -578,6 +584,7 @@ run_mesh() {
 	fi
 	"$here/setup-mesh.sh" "${setup_args[@]}" >/dev/null || {
 		ko "setup failed"
+		"$here/teardown.sh" # leave nothing behind for the next scenario
 		return
 	}
 
@@ -688,9 +695,158 @@ network_addr_of() {
 	echo "${a%/*}"
 }
 
+# --- flood -----------------------------------------------------------------------
+
+FLOOD_SOURCES=100.64.1.128/26 # 62 addresses of the attacker, on WAN 1
+FLOOD_SPOOF=100.64.1.192/26   # spoofed sources: nobody has them
+HUB_CPUS=0,1                  # hub wan1 on 2 CPUs, like a small router
+
+hub_counter() { # hub_counter NAME: a counter of hub wan1 (igctl metrics)
+	"$IGCTL" metrics wan1 | awk -v m="interguard_hub_$1{hub=\"wan1\"}" '$1 == m { print $2 }'
+}
+hub_ticks() { awk '{ print $14 + $15 }' "/proc/$1/stat"; } # CPU time of a process, in ticks
+carrier_lines() { grep -c "carrier \(up\|down\)" "$STATE"/logs/hub-wan*-interguard.log | awk -F: '{ s += $2 } END { print s }'; }
+sessions_snapshot() { # established/dropped counts and BFD state of the 4 sessions
+	local p
+	for p in "${MW_PEERS_W1[@]}" "${MW_PEERS_W2[@]}"; do
+		echo "$p $(bgp_flaps hub "$p" vrf-core) $(bfd_state hub "$p" vrf-core)"
+	done
+}
+delta() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.3f", b - a }'; }
+
+# flood_run DESCRIPTION SECONDS FLOOD-ARGS...: floods hub wan1, prints the
+# flood's result and the hub's CPU, and checks the established sites saw
+# nothing: no carrier change, no BGP flap, BFD up. Sets FLOOD_SENT and
+# D_<counter> (the counters' increase).
+flood_run() {
+	local what=$1 secs=$2 pid before carriers t0 s0 cpu out c
+	shift 2
+	pid=$(cat "$STATE/hub-wan1-interguard.pid")
+	before=$(sessions_snapshot)
+	carriers=$(carrier_lines)
+	declare -gA C0
+	for c in invalid_mac1_packets_total rate_limited_handshakes_total cookie_replies_sent_total under_load_seconds_total; do
+		C0[$c]=$(hub_counter "$c")
+	done
+	t0=$(hub_ticks "$pid")
+	s0=$(now)
+	out=$("${FLOOD_CPU[@]}" ip netns exec attacker "$FLOOD" -target 100.64.1.1:51820 -hub-key "$HUB_PUB" -duration "${secs}s" "$@")
+	cpu=$(awk -v a="$t0" -v b="$(hub_ticks "$pid")" -v s="$(since "$s0")" -v hz="$(getconf CLK_TCK)" 'BEGIN { printf "%.0f", 100 * (b - a) / hz / s }')
+	FLOOD_SENT=$(json "j['sent']" <<<"$out")
+	echo "  $what: flood $out; hub wan1 CPU ${cpu}% (of one CPU, hub on CPUs $HUB_CPUS)"
+	for c in invalid_mac1_packets_total rate_limited_handshakes_total cookie_replies_sent_total under_load_seconds_total; do
+		printf -v "D_$c" '%s' "$(delta "${C0[$c]}" "$(hub_counter "$c")")"
+	done
+	echo "  hub counters: +$D_invalid_mac1_packets_total invalid mac1, +$D_rate_limited_handshakes_total rate limited," \
+		"+$D_cookie_replies_sent_total cookie replies, +$D_under_load_seconds_total s under load"
+	check "$what: no carrier change on the 4 tunnels" test "$(carrier_lines)" = "$carriers"
+	local after
+	after=$(sessions_snapshot)
+	check "$what: no BGP flap, BFD up on the 4 sessions" eval \
+		'[[ "$after" == "$before" ]] && all_bfd up "${MW_PEERS_W1[@]}" "${MW_PEERS_W2[@]}"'
+	if [[ $after != "$before" ]]; then
+		echo "           sessions before (peer, established, dropped, BFD):"
+		sed 's/^/             /' <<<"$before"
+		echo "           after:"
+		sed 's/^/             /' <<<"$after"
+	fi
+}
+
+# nft_recipe FILE: the nftables recipe FILE of docs/operations.md, as
+# written, with the example sites' addresses replaced by the bench's.
+nft_recipe() {
+	awk -v f="$1" 'index($0, "# /etc/nftables.d/" f) == 1 { p = 1 } p && /^```/ { exit } p' "$REPO_DIR/docs/operations.md" |
+		sed -e 's/203\.0\.113\.10, 198\.51\.100\.20/100.64.1.11, 100.64.1.12/'
+}
+nft_dropped() { # nft_dropped TABLE: packets dropped by the table's rules
+	in_ns hub nft list table inet "$1" | awk '/counter packets/ { for (i = 1; i <= NF; i++) if ($i == "packets") s += $(i + 1) } END { print s + 0 }'
+}
+
+run_flood() {
+	local nft limit_max
+	echo
+	echo "=== Scenario flood: hub wan1 (multiwan setup) flooded with handshake initiations"
+	"$here/setup-multiwan.sh" >/dev/null || {
+		ko "setup failed"
+		"$here/teardown.sh" # leave nothing behind for the next scenario
+		return
+	}
+	nft=$(command -v nft || true)
+	ip netns add attacker
+	ip -n attacker link set lo up
+	ip -n wan1 link add attacker type veth peer name eth0 netns attacker
+	ip -n wan1 link set attacker master br0 up
+	local i
+	for i in $(seq 129 190); do ip -n attacker addr add "100.64.1.$i/24" dev eth0; done
+	ip -n attacker link set eth0 up
+	taskset -a -p -c "$HUB_CPUS" "$(cat "$STATE/hub-wan1-interguard.pid")" >/dev/null
+	FLOOD_CPU=()
+	(($(nproc) >= 4)) && FLOOD_CPU=(taskset -c "2-$(($(nproc) - 1))")
+	HUB_PUB=$("$IGCTL" show wan1 | awk '/^  public key:/ { print $3; exit }')
+
+	echo "0. 4 BGP sessions with BFD, as in multiwan"
+	check "4 sessions Established" wait_until 60 all_up "${MW_PEERS_W1[@]}" "${MW_PEERS_W2[@]}"
+	check "BFD up on the 4 sessions" wait_until 30 all_bfd up "${MW_PEERS_W1[@]}" "${MW_PEERS_W2[@]}"
+
+	echo "a. invalid mac1: 200,000 initiations/s for 60 s, from 62 sources"
+	flood_run "invalid-mac1" 60 -mode invalid-mac1 -sources "$FLOOD_SOURCES" -rate 200000
+	check "every flood message counted as invalid mac1 (>= 99%)" \
+		awk -v d="$D_invalid_mac1_packets_total" -v s="$FLOOD_SENT" 'BEGIN { exit !(s > 0 && d >= 0.99 * s) }'
+
+	echo "b. valid mac1: 20,000 initiations/s for 60 s, from 62 sources that answer cookies"
+	flood_run "valid-mac1" 60 -mode valid-mac1 -sources "$FLOOD_SOURCES" -rate 20000
+	check "the hub went under load (>= 50 s of 60)" awk -v d="$D_under_load_seconds_total" 'BEGIN { exit !(d >= 50) }'
+	check "it sent cookie replies" awk -v d="$D_cookie_replies_sent_total" 'BEGIN { exit !(d > 0) }'
+	check "its per-source rate limiter refused most of the flood (>= 80%)" \
+		awk -v d="$D_rate_limited_handshakes_total" -v s="$FLOOD_SENT" 'BEGIN { exit !(s > 0 && d >= 0.8 * s) }'
+	check "ping paris -> lyon still passes" ping_mw
+
+	echo "c. spoofed sources of the WAN subnet (raw socket): 20,000 valid initiations/s for 20 s,"
+	echo "   with the neighbour queue setting of operations.md (without it, the tunnels stall)"
+	awk 'index($0, "# /etc/sysctl.d/60-interguard-wan.conf") == 1 { p = 1 } p && /^```/ { exit } p' \
+		"$REPO_DIR/docs/operations.md" >"$STATE/60-interguard-wan.conf"
+	# -e: the neigh/default entries exist in the host's namespace only.
+	check "the sysctl file of operations.md applies (eth-w1)" \
+		eval 'in_ns hub sysctl -e -q -p "$STATE/60-interguard-wan.conf" && [[ $(in_ns hub sysctl -n net.ipv4.neigh.eth-w1.unres_qlen_bytes) == 4096 ]]'
+	flood_run "spoofed valid-mac1" 20 -mode valid-mac1 -spoof "$FLOOD_SPOOF" -rate 20000
+	check "under load, answered with cookies that never come back: nothing rate limited" \
+		awk -v c="$D_cookie_replies_sent_total" -v r="$D_rate_limited_handshakes_total" 'BEGIN { exit !(c > 0 && r == 0) }'
+
+	if [[ -z $nft ]]; then
+		echo "  SKIP     nftables recipes (nft not found)"
+		"$here/teardown.sh"
+		return
+	fi
+
+	echo "d. recipe 2 of operations.md, rate limit on initiations: 200,000/s for 20 s"
+	nft_recipe interguard-handshake-limit.nft >"$STATE/limit.nft"
+	check "the recipe loads (nft -f)" in_ns hub nft -f "$STATE/limit.nft"
+	flood_run "with the rate limit" 20 -mode invalid-mac1 -sources "$FLOOD_SOURCES" -rate 200000
+	# 62 sources x (5/s x 20 s + burst 10), with some margin.
+	limit_max=$((62 * (5 * 22 + 10)))
+	check "the kernel dropped the flood (nft counters >= 95% of it)" \
+		awk -v d="$(nft_dropped interguard_handshake_limit)" -v s="$FLOOD_SENT" 'BEGIN { exit !(s > 0 && d >= 0.95 * s) }'
+	check "the hub saw at most what the limit lets through ($limit_max)" \
+		awk -v d="$D_invalid_mac1_packets_total" -v m="$limit_max" 'BEGIN { exit !(d <= m) }'
+	in_ns hub nft delete table inet interguard_handshake_limit
+
+	echo "e. recipe 1 of operations.md, allowlist of the sites: 200,000/s for 20 s"
+	nft_recipe interguard-allowlist.nft >"$STATE/allowlist.nft"
+	check "the recipe loads (nft -f)" in_ns hub nft -f "$STATE/allowlist.nft"
+	flood_run "with the allowlist" 20 -mode invalid-mac1 -sources "$FLOOD_SOURCES" -rate 200000
+	check "the kernel dropped the whole flood (nft counters)" \
+		awk -v d="$(nft_dropped interguard_allowlist)" -v s="$FLOOD_SENT" 'BEGIN { exit !(s > 0 && d >= s) }'
+	check "nothing of it reached the hub (invalid mac1 +0)" awk -v d="$D_invalid_mac1_packets_total" 'BEGIN { exit !(d == 0) }'
+	check "the sites still get through (BFD up on WAN 1)" all_bfd up "${MW_PEERS_W1[@]}"
+	in_ns hub nft delete table inet interguard_allowlist
+
+	"$here/teardown.sh"
+}
+
 for s in "${scenarios[@]}"; do
 	case $s in
 	multiwan) run_multiwan ;;
+	flood) run_flood ;;
 	mesh | mesh-unnumbered) run_mesh "$s" ;;
 	*) run_scenario "$s" ;;
 	esac

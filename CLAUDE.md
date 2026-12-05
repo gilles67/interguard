@@ -157,6 +157,10 @@ Landed so far:
   checked by `mesh_example_test.go`. Exporter with `MGMT_VRF`: step d of `multiwan`;
   `cmd/igctl/bindtodevice_bench.go` (build tag `interguard_bench`) stands in for
   `ip vrf exec` without real root, like `conn/bindtodevice_bench.go` for the hubs.
+- Flood test (0.3.0): `tests/flood/` (build tag `interguard_bench`, never shipped; `make
+  lint` vets that tag too), scenario `flood` of the BGP bench (`run_flood`), which loads the
+  nftables recipes and the neighbour queue sysctl of `docs/operations.md`, "Protecting the
+  UDP port", from the doc. Hub `wan1` pinned to 2 CPUs there, or it never goes under load.
 
 Next steps up to 1.0.0 are in
 [`docs/roadmap.md`](docs/roadmap.md).

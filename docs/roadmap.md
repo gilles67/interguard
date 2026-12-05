@@ -138,15 +138,16 @@ Goal: the hub survives whatever happens around it, and we know it from tests.
   and file descriptors do not grow.
 - Scale test: one hub with about 200 peers; start, reload and stop times.
 - Merge the latest upstream wireguard-go and move to a current Go release.
-- "Protecting the UDP port" in `operations.md`: nftables recipes for an allowlist of known
+- **Done:** "Protecting the UDP port" in `operations.md`: nftables recipes for an allowlist of known
   peer endpoints (sites with fixed addresses) and a per-source rate limit on handshake
   initiations only (WireGuard message type 1; data packets pass freely), so floods are
   dropped by the kernel before reaching the daemon. Written for hubs in a WAN VRF and
   checked in the bench. It also states why there is no fail2ban (or CrowdSec) profile:
   invalid packets are dropped silently, without a log line to act on, and UDP sources can
   be spoofed, so banning by address would let an attacker get a real site banned.
-- Flood test in the bench: a flood of handshake initiations from random sources must not
-  bring down the carrier of established peers.
+- **Done:** flood test in the bench: a flood of handshake initiations from random sources must not
+  bring down the carrier of established peers (`flood` scenario; it found that spoofed
+  sources of the WAN subnet need a short neighbour queue, see `operations.md`).
 - `mesh` scenario in the BGP bench (`tests/bgp/`): three InterGuard routers with two WANs
   each, BGP and BFD on every tunnel; checks the failover when one WAN of a router goes
   down, and the transit through the third router when a direct tunnel goes down. It loads

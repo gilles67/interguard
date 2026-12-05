@@ -93,7 +93,6 @@ done
 for r in "${MESH_ROUTERS[@]}"; do
 	ip netns add "$r"
 	ip -n "$r" link set lo up
-	in_ns "$r" sysctl -q -p "$MESH/common/sysctl.d/90-interguard-mesh.conf" >/dev/null
 	for vrf in vrf-core vrf-wan1 vrf-wan2; do
 		ip -n "$r" link add "$vrf" type vrf table "$(netdev_table "$vrf")"
 		ip -n "$r" link set "$vrf" up
@@ -106,6 +105,9 @@ for r in "${MESH_ROUTERS[@]}"; do
 		ip -n "$r" link set "eth-w$w" up
 		ip -n "$r" route add default via "$(network_value "20-eth-w$w.network" Gateway)" vrf "vrf-wan$w"
 	done
+	# After the uplinks: the file sets values of eth-w1 and eth-w2. -e: its
+	# neigh/default lines exist in the host's namespace only.
+	in_ns "$r" sysctl -e -q -p "$MESH/common/sysctl.d/90-interguard-mesh.conf" >/dev/null
 
 	# The LAN: eth-lan in vrf-core, and a host on it.
 	lan=$(network_addr 20-eth-lan.network "$r")

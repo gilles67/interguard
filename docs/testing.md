@@ -114,7 +114,7 @@ host changes. As root, they also work and still stay isolated.
 
 ```sh
 tests/bgp/run.sh                     # every scenario, about 2 minutes (mesh: 30 s each)
-tests/bgp/run.sh --scenario vrf      # one scenario: default, vrf, multiwan, mesh, mesh-unnumbered or all
+tests/bgp/run.sh --scenario vrf      # one scenario: default, vrf, multiwan, mesh, mesh-unnumbered, flood or all
 tests/bgp/run.sh --shell             # build the bench and open a shell in it
 ```
 
@@ -210,6 +210,33 @@ For `mesh` and `mesh-unnumbered`, run.sh checks, with the measured time of each 
 - **5.** `paris-wan1` is reloaded with one peer changed (MTU 1400 on `lyon-w1`): the reload
   says `1 changed; 3 peers untouched`, the MTU is set, and none of the 24 sessions flapped
   (FRR's counts of established and dropped sessions are unchanged).
+
+For `flood` (the `multiwan` setup, about 3.5 minutes), an `attacker` namespace on WAN 1
+with 62 addresses (100.64.1.129 to .190) floods hub `wan1` with `tests/flood` (a test-only
+program, build tag `interguard_bench`). Hub `wan1` is pinned to 2 CPUs with `taskset`, like
+a small router (on 16 CPUs, its handshake workers keep up with any rate the flood sends,
+and it never goes under load); the flood runs on the other CPUs. For each step, run.sh
+prints the flood's result, the hub's CPU (100% = one CPU) and how its counters moved, and
+checks that no carrier changed and no BGP or BFD session flapped on the 4 tunnels:
+
+- **a.** `invalid-mac1`, 200,000 initiations/s for 60 s: every message counted as invalid
+  `mac1`.
+- **b.** `valid-mac1`, 20,000/s for 60 s, from sources that answer the cookie replies:
+  the hub goes under load (>= 50 s), sends cookie replies, and its per-source rate limiter
+  refuses >= 80% of the flood; paris still pings lyon.
+- **c.** `valid-mac1` from spoofed addresses of the WAN subnet (raw socket), 20,000/s for
+  20 s, with the neighbour queue setting of `operations.md` applied (its sysctl file, from
+  the doc): cookie replies sent, nothing rate limited (spoofed sources never get the
+  cookies), no flap.
+- **d.** Recipe 2 of `operations.md` (rate limit on initiations), loaded from the doc:
+  the kernel drops >= 95% of a 200,000/s flood (nft counters), the hub sees at most what
+  the limit lets through.
+- **e.** Recipe 1 (allowlist of the sites), loaded from the doc with the bench's site
+  addresses: the kernel drops the whole flood, the hub sees nothing of it, the sites still
+  get through.
+
+Typical results on a 16-CPU machine: (a) hub at 82% of one CPU, (b) 35%, under load
+58 s of 60, 1.1 million initiations rate limited, (c) 30%, (d) and (e) 0%.
 
 A mesh failure usually shows in the paths: `ip -n paris route get 192.168.2.10 vrf
 vrf-core` says which tunnel carries paris -> lyon, and `ip netns exec paris vtysh -N paris

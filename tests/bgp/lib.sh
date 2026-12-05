@@ -65,6 +65,11 @@ build_binaries() {
 		(cd "$REPO_DIR" && go build -tags interguard_bench -o "$BIN_DIR/igctl" ./cmd/igctl)
 		IGCTL=$BIN_DIR/igctl
 	fi
+	if [[ -z ${FLOOD:-} ]]; then
+		echo "Building flood..."
+		(cd "$REPO_DIR" && go build -tags interguard_bench -o "$BIN_DIR/flood" ./tests/flood)
+		FLOOD=$BIN_DIR/flood
+	fi
 	if [[ -z ${WIREGUARD_GO:-} ]]; then
 		if [[ ! -x $BIN_DIR/wireguard-go ]]; then
 			echo "Building upstream wireguard-go..."
@@ -76,7 +81,7 @@ build_binaries() {
 		fi
 		WIREGUARD_GO=$BIN_DIR/wireguard-go
 	fi
-	export INTERGUARD IGCTL WIREGUARD_GO
+	export INTERGUARD IGCTL WIREGUARD_GO FLOOD
 }
 
 in_ns() { # in_ns NS COMMAND...
