@@ -58,7 +58,8 @@ func TestMeshExampleUpToDate(t *testing.T) {
 		t.Fatalf("gen.sh: %v\n%s", err, out)
 	}
 	for _, r := range meshRouters {
-		for _, f := range []string{"wan1.conf", "wan2.conf", "wan1.env", "wan2.env", "frr.conf"} {
+		for _, f := range []string{"wan1.conf", "wan2.conf", "wan1.env", "wan2.env", "frr.conf",
+			"wan1-unnumbered.conf", "wan2-unnumbered.conf", "frr-unnumbered.conf"} {
 			want, err := os.ReadFile(filepath.Join(gen, r, f))
 			if err != nil {
 				t.Fatal(err)
@@ -214,6 +215,68 @@ func TestMeshExampleFRR(t *testing.T) {
 			}
 			if !strings.HasPrefix(group, strings.ToUpper(remote)+"-") || groupAS[group] != meshAS[remote] {
 				t.Errorf("%s: neighbor %s in group %s (AS %s), but it is %s (AS %s)", r, addr, group, groupAS[group], remote, meshAS[remote])
+			}
+		}
+	}
+}
+
+// TestMeshExampleUnnumbered checks the BGP unnumbered variant: each
+// wanN-unnumbered.conf is wanN.conf without tunnel addresses, and each
+// frr-unnumbered.conf has one interface neighbor per tunnel of the router,
+// in the peer-group of the router at the other end.
+func TestMeshExampleUnnumbered(t *testing.T) {
+	hubs := loadMesh(t)
+	neighborRE := regexp.MustCompile(`^ neighbor (\S+) interface peer-group (\S+)$`)
+	remoteASRE := regexp.MustCompile(`^ neighbor (\S+) remote-as (\d+)$`)
+	for _, r := range meshRouters {
+		ifaces := map[string]string{} // interface -> remote router
+		for w := 1; w <= 2; w++ {
+			path := filepath.Join(meshDir, r, "wan"+string(rune('0'+w))+"-unnumbered.conf")
+			cfg, err := config.Load(path)
+			if err != nil {
+				t.Fatalf("%s: %v", path, err)
+			}
+			numbered := hubs[r+string(rune('0'+w))].cfg
+			if cfg.Hub.PrivateKey != numbered.Hub.PrivateKey || cfg.Hub.Prefix != numbered.Hub.Prefix ||
+				len(cfg.Peers) != len(numbered.Peers) {
+				t.Fatalf("%s differs from wan%d.conf beyond the addresses", path, w)
+			}
+			for i, p := range cfg.Peers {
+				n := numbered.Peers[i]
+				if len(p.Addresses) != 0 || p.PublicKey != n.PublicKey || p.Endpoint != n.Endpoint || p.Name != n.Name {
+					t.Errorf("%s: peer %s differs from wan%d.conf beyond the addresses", path, p.Name, w)
+				}
+				remote := strings.Split(p.Interface, "-")[0]
+				ifaces[p.Name] = remote
+			}
+		}
+
+		f, err := os.Open(filepath.Join(meshDir, r, "frr-unnumbered.conf"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		groupAS, neighbors := map[string]string{}, map[string]string{}
+		sc := bufio.NewScanner(f)
+		for sc.Scan() {
+			if m := remoteASRE.FindStringSubmatch(sc.Text()); m != nil {
+				groupAS[m[1]] = m[2]
+			}
+			if m := neighborRE.FindStringSubmatch(sc.Text()); m != nil {
+				neighbors[m[1]] = m[2]
+			}
+		}
+		f.Close()
+		if len(neighbors) != 8 || len(ifaces) != 8 {
+			t.Errorf("%s: %d interface neighbors, %d tunnels, want 8", r, len(neighbors), len(ifaces))
+		}
+		for iface, remote := range ifaces {
+			group, ok := neighbors[iface]
+			if !ok {
+				t.Errorf("%s: no BGP neighbor on %s (%s)", r, iface, remote)
+				continue
+			}
+			if !strings.HasPrefix(group, strings.ToUpper(remote)+"-") || groupAS[group] != meshAS[remote] {
+				t.Errorf("%s: neighbor %s in group %s (AS %s), but it is %s (AS %s)", r, iface, group, groupAS[group], remote, meshAS[remote])
 			}
 		}
 	}

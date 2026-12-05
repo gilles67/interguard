@@ -11,8 +11,9 @@ guide that explains the choices and the traps is [docs/mesh.md](../../docs/mesh.
 > them.** Make new ones: delete the six `*/wan*.key` files and run `./gen.sh`, which
 > generates new keys with `igctl genkey` and writes their public keys into every config.
 
-The example is synthetic: it follows a plan rather than real routers' configs, and it is
-built to be loaded as is by the `mesh` scenario of the BGP bench (`tests/bgp/`, 0.3.0).
+The example is synthetic: it follows a plan rather than real routers' configs. The
+`mesh` and `mesh-unnumbered` scenarios of the BGP bench (`tests/bgp/`) load it as it is
+and check it: sessions, preferred paths, WAN failover, transit, reload.
 
 ## Files
 
@@ -22,6 +23,7 @@ built to be loaded as is by the `mesh` scenario of the BGP bench (`tests/bgp/`, 
 | `ROUTER/wan1.key`, `wan2.key` | `/etc/interguard/`, mode 600 | the hubs' private keys (examples: see above) |
 | `ROUTER/wan1.env`, `wan2.env` | `/etc/interguard/` | `WAN_VRF=vrf-wan1` / `vrf-wan2` for `interguard@.service` |
 | `ROUTER/frr.conf` | `/etc/frr/frr.conf` | eBGP in `vrf-core`, one session per tunnel, BFD, path preference |
+| `ROUTER/wan1-unnumbered.conf`, `wan2-unnumbered.conf`, `frr-unnumbered.conf` | in place of `wan1.conf`, `wan2.conf`, `frr.conf` | the [BGP unnumbered](#bgp-unnumbered) variant |
 | `common/networkd/*.netdev`, `*.network` | `/etc/systemd/network/` | the three VRFs, the uplinks and the LAN in their VRF, the tunnels left to InterGuard |
 | `common/networkd/networkd.conf.d/interguard.conf` | `/etc/systemd/networkd.conf.d/` | networkd keeps the routes FRR installs |
 | `common/sysctl.d/90-interguard-mesh.conf` | `/etc/sysctl.d/` | forwarding, `rp_filter` |
@@ -126,3 +128,20 @@ timeout (35 s with `PersistentKeepalive = 10`).
 The high local-preference only applies to the neighbor's own LAN. A LAN learned through
 the neighbor (transit through the third router, plain eBGP) gets 50, below every direct
 path: `paris` reaches `lyon` through `nantes` only when all 4 paris-lyon tunnels are down.
+
+## BGP unnumbered
+
+The same mesh without the /31 plan: each BGP session runs on its tunnel interface, over
+the IPv6 link-local addresses the kernel gives the tunnels once they have carrier, and
+IPv4 routes go through IPv6 next hops (RFC 5549). Tested by the `mesh-unnumbered`
+scenario of the BGP bench, with every check of the `mesh` scenario.
+
+| Instead of | Install | Difference |
+| --- | --- | --- |
+| `ROUTER/wan1.conf`, `wan2.conf` | `ROUTER/wan1-unnumbered.conf`, `wan2-unnumbered.conf`, as `/etc/interguard/wan1.conf`, `wan2.conf` | no `Address` lines |
+| `ROUTER/frr.conf` | `ROUTER/frr-unnumbered.conf`, as `/etc/frr/frr.conf` | `neighbor IFACE interface peer-group ...` instead of one neighbor address per tunnel |
+
+Keys, `.env` files, networkd and sysctl files are the same. Do not keep the `Address`
+lines with the unnumbered FRR config: FRR would then install the routes with the IPv4
+next hops. Both ends of every tunnel must run InterGuard (the link-local and multicast
+traffic of the session goes through as is); see [docs/mesh.md](../../docs/mesh.md#bgp-unnumbered-a-tested-alternative-to-the-31-plan).
