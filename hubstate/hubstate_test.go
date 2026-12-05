@@ -57,7 +57,7 @@ func TestParse(t *testing.T) {
 		!paris.Link.VRFInherited || paris.Link.DeadTimeout != 80*time.Second || !paris.LastHandshake.Equal(time.Unix(1764540000, 5000)) {
 		t.Errorf("paris: %+v %+v", paris, paris.Link)
 	}
-	if lyon := h.Peers[1]; !lyon.LastHandshake.IsZero() || len(lyon.Link.Addresses) != 2 {
+	if lyon := h.Peers[1]; !lyon.LastHandshake.IsZero() || len(lyon.Link.Addresses) != 2 || !lyon.Link.AdminDown || paris.Link.AdminDown {
 		t.Errorf("lyon: %+v", lyon)
 	}
 	if h.Peers[0].Link != nil {
@@ -67,7 +67,7 @@ func TestParse(t *testing.T) {
 	if h.Counters == nil || *h.Counters != want {
 		t.Errorf("counters: %+v, want %+v", h.Counters, want)
 	}
-	for i, want := range []PeerCounters{{HandshakeTimeouts: 2}, {17, 3, 4}, {0, 5, 4}} {
+	for i, want := range []PeerCounters{{HandshakeTimeouts: 2}, {17, 3, 4, 2}, {0, 5, 4, 0}} {
 		if c := h.Peers[i].Counters; c == nil || *c != want {
 			t.Errorf("peer %d counters: %+v, want %+v", i, c, want)
 		}

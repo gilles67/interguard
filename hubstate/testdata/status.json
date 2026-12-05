@@ -28,7 +28,8 @@
           "mtu": null,
           "addresses": null,
           "vrf": null,
-          "vrf_inherited": null
+          "vrf_inherited": null,
+          "admin_down": null
         },
         {
           "public_key": "vpLXa2CL958R9k+OOEylQxrDAE0mEfTdeDFsfHxWAyU=",
@@ -49,7 +50,8 @@
             "fe80::1/64"
           ],
           "vrf": "vrf-partner",
-          "vrf_inherited": false
+          "vrf_inherited": false,
+          "admin_down": true
         },
         {
           "public_key": "q/fHJtlDQ446VMIOXW1kulWKkJ3Q4ulH05MhdL1Bgvs=",
@@ -69,7 +71,8 @@
             "10.255.1.0/31"
           ],
           "vrf": "vrf-core",
-          "vrf_inherited": true
+          "vrf_inherited": true,
+          "admin_down": false
         }
       ]
     }

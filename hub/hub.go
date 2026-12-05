@@ -89,6 +89,8 @@ func Start(cfg *config.Config, opts Options) (*Hub, error) {
 	}
 	h.res.sync(cfg, fresh)
 	go h.res.run(h.stop)
+	// Interfaces changed from outside are restored (restore.go).
+	go h.watchLinks(h.stop)
 	go func() {
 		<-dev.Wait()
 		h.stopResolver()

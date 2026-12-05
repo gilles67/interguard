@@ -55,3 +55,11 @@ interguard_peer_carrier_up_changes_total{hub="wan1",interface="w1-paris",peer="q
 # TYPE interguard_peer_carrier_down_changes_total counter
 interguard_peer_carrier_down_changes_total{hub="wan1",interface="w1-lyon",peer="vpLXa2CL958R9k+OOEylQxrDAE0mEfTdeDFsfHxWAyU="} 4
 interguard_peer_carrier_down_changes_total{hub="wan1",interface="w1-paris",peer="q/fHJtlDQ446VMIOXW1kulWKkJ3Q4ulH05MhdL1Bgvs="} 4
+# HELP interguard_interface_restores_total Times the hub restored the peer's interface after an outside change (deleted, address, MTU or VRF changed).
+# TYPE interguard_interface_restores_total counter
+interguard_interface_restores_total{hub="wan1",interface="w1-lyon",peer="vpLXa2CL958R9k+OOEylQxrDAE0mEfTdeDFsfHxWAyU="} 2
+interguard_interface_restores_total{hub="wan1",interface="w1-paris",peer="q/fHJtlDQ446VMIOXW1kulWKkJ3Q4ulH05MhdL1Bgvs="} 0
+# HELP interguard_interface_admin_down 1 if the peer's interface was set down by hand and is left down, else 0.
+# TYPE interguard_interface_admin_down gauge
+interguard_interface_admin_down{hub="wan1",interface="w1-lyon",peer="vpLXa2CL958R9k+OOEylQxrDAE0mEfTdeDFsfHxWAyU="} 1
+interguard_interface_admin_down{hub="wan1",interface="w1-paris",peer="q/fHJtlDQ446VMIOXW1kulWKkJ3Q4ulH05MhdL1Bgvs="} 0

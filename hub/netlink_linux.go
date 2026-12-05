@@ -106,6 +106,10 @@ func (m *linkManager) ConfigureLink(name string, from, to device.LinkConfig) err
 	master := link.Attrs().MasterIndex
 	if to.VRF != "" {
 		vrf, err := netlink.LinkByName(to.VRF)
+		var notFound netlink.LinkNotFoundError
+		if errors.As(err, &notFound) {
+			return keepDown(link, to.VRF)
+		}
 		if err != nil {
 			return fmt.Errorf("VRF %s: %w (VRFs are not created by InterGuard)", to.VRF, err)
 		}
@@ -149,6 +153,34 @@ func (m *linkManager) ConfigureLink(name string, from, to device.LinkConfig) err
 		}
 	}
 	return nil
+}
+
+// keepDown handles a missing VRF: in the default VRF, the interface's
+// addresses and routes would leak into the main table (and the local route
+// of an IPv4 address stays even on a down link), so the interface is set
+// down, released from any VRF and stripped of its addresses. Returns a
+// *device.VRFMissingError: the device keeps the peer and records it.
+func keepDown(link netlink.Link, vrf string) error {
+	if link.Attrs().Flags&net.FlagUp != 0 {
+		if err := netlink.LinkSetDown(link); err != nil {
+			return fmt.Errorf("VRF %s missing, unable to set the interface down: %w", vrf, err)
+		}
+	}
+	if link.Attrs().MasterIndex != 0 {
+		if err := netlink.LinkSetNoMaster(link); err != nil {
+			return fmt.Errorf("VRF %s missing, unable to release the interface from its VRF: %w", vrf, err)
+		}
+	}
+	have, err := netlink.AddrList(link, netlink.FAMILY_ALL)
+	if err != nil {
+		return fmt.Errorf("VRF %s missing, unable to list addresses: %w", vrf, err)
+	}
+	for i := range have {
+		if err := netlink.AddrDel(link, &have[i]); err != nil && !errors.Is(err, unix.EADDRNOTAVAIL) {
+			return fmt.Errorf("VRF %s missing, unable to remove address %s: %w", vrf, have[i].IPNet, err)
+		}
+	}
+	return &device.VRFMissingError{VRF: vrf}
 }
 
 // SetLinkUp brings a peer interface up.

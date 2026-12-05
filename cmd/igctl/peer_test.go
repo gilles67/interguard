@@ -108,6 +108,12 @@ func TestPeerUAPI(t *testing.T) {
 			uapi: "public_key=" + parisHex + "\nupdate_only=true\ndead_timeout=0\nvrf=off\n",
 		},
 		{
+			// Up again after ip link set down: the same name, last.
+			args: []string{"set", "wan1", "--interface", "lyon", "--mtu", "1380", "--up"},
+			uapi: "public_key=" + lyonHex + "\nupdate_only=true\nmtu=1380\ninterface_name=lyon\n",
+			done: "hub wan1: peer w1-lyon changed: MTU, brought up",
+		},
+		{
 			args: []string{"remove", "wan1", "--interface", "paris"},
 			uapi: "public_key=" + parisHex + "\nremove=true\n",
 			done: "hub wan1: peer w1-paris removed, interface w1-paris deleted",
@@ -196,6 +202,8 @@ func TestPeerUsage(t *testing.T) {
 		{"peer", "set", "wan1", "--interface", "nice", "--public-key", newKey, "--mtu", "1300"},
 		{"peer", "remove", "wan1", "--interface", "nice", "--mtu", "1300"},
 		{"peer", "remove", "wan1", "--interface", "nice", "-f"},
+		{"peer", "add", "wan1", "--public-key", newKey, "--interface", "nice", "--up"},
+		{"peer", "remove", "wan1", "--interface", "nice", "--up"},
 	} {
 		if code, _, stderr := igctl("", args...); code != 2 || !strings.Contains(stderr, "Usage: igctl peer") {
 			t.Errorf("%v: exit %d, stderr %q", args, code, stderr)

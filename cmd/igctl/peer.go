@@ -50,6 +50,9 @@ Options, checked with the rules of the [Peer] keys of the config file
   --mtu N                     MTU
   --vrf NAME|off              VRF; without it, add uses the hub's OverlayVRF
   --preshared-key-file PATH   PresharedKeyFile: a file written by igctl genpsk
+  --up                        set only: bring the interface up again after it
+                              was set down by hand (ip link set NAME down); the
+                              hub leaves such an interface down until then
 
 Examples:
 
@@ -75,6 +78,7 @@ var peerOptions = []struct {
 	{option{name: "vrf", hasValue: true}, "VRF"},
 	{option{name: "preshared-key-file", hasValue: true}, "PresharedKeyFile"},
 	{option{name: "replace-addresses"}, ""},
+	{option{name: "up"}, ""},
 }
 
 // changeOptions are the options that change a peer, in UAPI order.
@@ -93,7 +97,7 @@ func runPeer(args []string, e *env) int {
 	for _, o := range peerOptions {
 		switch {
 		case sub == "remove" && o.name != "public-key" && o.name != "interface":
-		case sub == "add" && o.name == "replace-addresses":
+		case sub == "add" && (o.name == "replace-addresses" || o.name == "up"):
 		default:
 			known = append(known, o.option)
 		}
@@ -159,7 +163,7 @@ func checkPeerArgs(sub string, opts options, pos []string) error {
 		return fmt.Errorf("give either --public-key or --interface")
 	}
 	if sub == "set" {
-		changes := opts.has("replace-addresses")
+		changes := opts.has("replace-addresses") || opts.has("up")
 		for _, o := range changeOptions {
 			changes = changes || opts.has(o)
 		}
@@ -331,6 +335,14 @@ func planSet(h *hubstate.Hub, cur *hubstate.Peer, opts options, dir string, plan
 			}
 		case "vrf":
 			line("vrf", or(p.VRF, "off"))
+		}
+	}
+	if opts.has("up") {
+		// The same interface name again brings the interface up.
+		line("interface_name", strings.TrimPrefix(cur.Interface, h.Prefix))
+		changed = append(changed, "brought up")
+		if vrf, ok := strings.CutPrefix(cur.CarrierReason, "VRF "); ok && strings.HasSuffix(vrf, " missing") {
+			plan.notes = append(plan.notes, fmt.Sprintf("%s: the interface stays down until VRF %s exists", plan.who, strings.TrimSuffix(vrf, " missing")))
 		}
 	}
 	plan.uapi = b.String()

@@ -206,6 +206,11 @@ PersistentKeepalive = 25
 VRF = off
 ```
 
+VRFs are not created by InterGuard. A VRF that does not exist (yet) does not stop the hub:
+the interface is kept down, without addresses, with carrier down (`VRF vrf-core missing`),
+until the VRF appears; then the hub puts it in the VRF and brings it up (see
+`docs/operations.md`, "What the hub restores").
+
 `interguard check` warns when `OverlayVRF` or a peer's `VRF` names the hub's WAN VRF
 (`WAN_VRF` in the `HUB.env` file next to `HUB.conf`): the tunnels would then be routed into
 the VRF that carries them.
@@ -326,7 +331,7 @@ Peer level (after a `public_key=` line):
 
 | Key | Value and behaviour |
 | --- | --- |
-| `interface_name` | Name without the prefix (`paris` for `w1-paris`). On a peer without an interface: creates it, with the `mtu`, `address` and `vrf` given so far, attaches it (carrier down) and brings it up. The same name again: no change. Another name: an error; to rename, remove the peer and add it again. |
+| `interface_name` | Name without the prefix (`paris` for `w1-paris`). On a peer without an interface: creates it, with the `mtu`, `address` and `vrf` given so far, attaches it (carrier down) and brings it up. The same name again: brings it up if it was set down by hand (`igctl peer set --up`), nothing else. Another name: an error; to rename, remove the peer and add it again. |
 | `mtu` | Interface MTU, 68 to 65535. Default 1420. Changed live. |
 | `replace_addresses` | `true`: drop the addresses set so far, like `replace_allowed_ips`. |
 | `address` | Adds one address with prefix length (`169.254.10.1/30`, `fe80::1/64`); repeatable. |
@@ -349,7 +354,9 @@ the hub logs the error with the peer, the key and the value:
 ERROR: (wan1) ... IPC error -22: peer(q/fH…Bgvs): interface_name=other: the interface is w1-paris: renaming is not supported (remove the peer and add it again)
 ```
 
-A change that fails while it is applied (a missing VRF, an address the kernel refuses) is
+A VRF that does not exist is not an error: the interface is kept down, without addresses,
+until the VRF appears (`carrier_reason=VRF vrf-core missing`). A change that fails while it
+is applied (an address the kernel refuses, a VRF name taken by another kind of link) is
 still recorded, and the interface may be partly changed: send the key again, once fixed,
 to apply it. The interface is never left half created: if `interface_name` fails, nothing
 is created.
@@ -402,6 +409,7 @@ interface:
 | `handshake_timeouts` | Handshake initiations sent to this peer that got no answer in time (5 s): each one is retried, up to 90 s, then the hub waits for traffic. |
 | `carrier_up_changes` | Times the interface's carrier went up. |
 | `carrier_down_changes` | Times it went down (not counting the initial down when the interface is created). |
+| `interface_restores` | Times the hub restored the interface after an outside change (deleted, address, MTU or VRF changed); only for an interface created through `interface_name`. |
 
 Then, per peer with its own interface:
 
@@ -409,11 +417,12 @@ Then, per peer with its own interface:
 | --- | --- |
 | `interface_name` | Full interface name, e.g. `w1-paris` (unlike `set=1`, with the prefix). |
 | `carrier` | `up` or `down`. |
-| `carrier_reason` | Why, e.g. `handshake completed`, `nothing received for 1m20s`. |
+| `carrier_reason` | Why, e.g. `handshake completed`, `nothing received for 1m20s`, `VRF vrf-core missing`, `interface recreated`. |
 | `mtu` | Interface MTU. |
 | `address` | One line per address. |
 | `vrf` | The VRF the interface is in, inherited or not; empty for none. |
 | `vrf_inherited` | `true` when the VRF follows `overlay_vrf`, `false` when set for this peer (`vrf=` with a name or `off`). |
+| `admin_down` | `true` when the interface was set down by hand and the hub leaves it down; `interface_name` with the same name brings it up. |
 | `dead_timeout` | In seconds, `0` for off. |
 
 Counters start at 0 when the hub starts, or when a peer is added (a reload that recreates

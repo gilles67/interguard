@@ -103,6 +103,9 @@ func printHub(w io.Writer, h *hubstate.Hub, now time.Time) {
 			}
 			field("  ", "carrier", c)
 		}
+		if l := p.Link; l != nil && l.AdminDown {
+			field("  ", "link", "admin down (set down by hand; igctl peer set --up brings it up)")
+		}
 		if l := p.Link; l != nil {
 			vrf := or(l.VRF, "none")
 			if l.VRFInherited {

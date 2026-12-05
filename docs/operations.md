@@ -229,6 +229,74 @@ the last endpoint until a restart.
 
 Reloads never overlap: a reload requested during another one runs right after it.
 
+A reload also brings up again an interface [set down by hand](#what-the-hub-restores)
+(`restored=up`).
+
+## What the hub restores
+
+The hub watches its interfaces (netlink events) and puts back what its configuration says
+when something else changes them: an administrator by mistake, a script, a network
+manager. "Its configuration" is the running state: the config file plus live changes made
+with `igctl peer`. Every restore is logged with what was found and what was restored, and
+counted (`interguard_interface_restores_total`).
+
+| Outside change | What the hub does |
+| --- | --- |
+| interface deleted (`ip link del w1-paris`) | creates it again with its MTU, addresses and VRF, and brings it up. The WireGuard session is kept: the carrier comes back as soon as the site is heard from (its next keepalive). |
+| address removed or added (`ip addr del/add`) | puts the configured addresses back and removes the others. IPv6 link-local addresses (`fe80::/10`) that are not configured are left alone: the kernel may add them. |
+| MTU changed | sets the configured MTU again |
+| interface moved to another VRF, or out of its VRF | moves it back |
+| **interface set down** (`ip link set w1-paris down`) | **respected**: an operator taking a link down (for instance to drain BGP before maintenance) means it. The hub logs it, `interguard status` and `igctl show` show `admin down`, and it stays down until `igctl peer set wan1 --interface paris --up`, a reload or a restart. MTU and VRF are still restored meanwhile; addresses once it is up again. |
+| **overlay VRF missing** at start, or deleted later | the interface is kept **down**, out of any VRF and without addresses, and its carrier is down with the reason `VRF vrf-core missing`. In the default VRF its addresses and routes would leak into the main table (an IPv4 address even keeps its local route on a down link). When the VRF appears, the hub puts the interface in it, adds its addresses and brings it up. Both transitions are logged. |
+
+```
+INFO: interface restored hub=wan1 interface=w1-paris restored=interface found="interface deleted"
+INFO: interface restored hub=wan1 interface=w1-paris restored=mtu,address found="mtu 1500, address 10.255.1.0/31 missing"
+WARNING: interface set down by hand: left down hub=wan1 interface=w1-paris hint="igctl peer set wan1 --interface w1-paris --up, a reload or a restart brings it up"
+INFO: interface up again hub=wan1 interface=w1-paris
+WARNING: VRF missing: interface kept down hub=wan1 interface=w1-lyon vrf=vrf-core
+INFO: VRF present: interface enslaved and up hub=wan1 interface=w1-lyon vrf=vrf-core
+ERROR: interface keeps changing: restores stopped hub=wan1 interface=w1-paris restores="more than 5 in 1m0s" retry=5m0s cause="another program probably manages it, such as systemd-networkd or NetworkManager (see docs/operations.md)"
+```
+
+A missing overlay VRF no longer stops a hub from starting: the VRF may be created later in
+the boot, or by hand. A `VRF` name that exists but is not a VRF (a typo hitting another
+link) is still an error. `systemctl reload` still refuses a new VRF that does not exist:
+there the mistake is more likely a typo, and the reload changes nothing.
+
+**Fight protection.** If the same interface needs restoring more than 5 times in 60
+seconds, another program is changing it back each time. The hub stops restoring that
+interface, logs the error above, and tries again after 5 minutes. Find the other program
+(below) rather than raising the limit.
+
+### Keep network managers away from InterGuard interfaces
+
+InterGuard creates and configures its interfaces itself. A network manager that also
+manages them would fight with the hub (and the fight protection would then leave the
+interface as the manager set it). Tell it to leave them alone, by the hubs' prefixes.
+
+systemd-networkd, `/etc/systemd/network/10-interguard.network` (sorted before the other
+`.network` files):
+
+```ini
+[Match]
+Name=w1-* w2-*
+
+[Link]
+Unmanaged=yes
+```
+
+NetworkManager, `/etc/NetworkManager/conf.d/interguard.conf`:
+
+```ini
+[keyfile]
+unmanaged-devices=interface-name:w1-*;interface-name:w2-*
+```
+
+Then `networkctl reload` or `systemctl reload NetworkManager`. Check with `networkctl list`
+(`unmanaged`) or `nmcli device` (`unmanaged`). The VRFs themselves stay with the network
+manager: InterGuard never creates or deletes them.
+
 ## Logs
 
 The hub logs to the systemd journal:
@@ -251,6 +319,7 @@ INFO: carrier up hub=wan1 interface=w1-paris reason="handshake completed"
 INFO: carrier down hub=wan1 interface=w1-paris reason="nothing received for 1m20s"
 INFO: reload: peer changed hub=wan1 interface=w1-lyon peer=vpLXa2CL changed="Address, MTU"
 WARNING: endpoint does not resolve, the peer has no endpoint until it does hub=wan1 interface=w1-nice peer=0hiBD+5/ endpoint=vpn.nice.example.com:51820 error="..." retry_in=5s
+INFO: interface restored hub=wan1 interface=w1-paris restored=address found="address 10.255.1.0/31 missing"
 ERROR: reload failed, the hub keeps running hub=wan1 error="ListenPort changed: restart the hub (systemctl restart interguard@wan1)"
 ```
 
@@ -260,6 +329,7 @@ ERROR: reload failed, the hub keeps running hub=wan1 error="ListenPort changed: 
 | `interface` | a peer interface (`w1-paris`) |
 | `peer` | a peer's public key, its first 8 base64 characters |
 | `reason` | why (carrier changes, removals, restored settings) |
+| `restored`, `found` | what the hub put back after an outside change, and what it found ([What the hub restores](#what-the-hub-restores)) |
 | `error` | what failed |
 | `from`, `to` | the old and new value of a change (endpoint, `OverlayVRF`, recreated interface) |
 
@@ -306,7 +376,8 @@ hub wan1 (WAN VRF vrf-wan1): public key 9CjE...Zkc=, port 51820
 ```
 
 - **STATE** `up` means the tunnel works: the interface has carrier. When it is `down`, the
-  reason says why (see [Troubleshooting](#troubleshooting)).
+  reason says why (see [Troubleshooting](#troubleshooting)). `admin down`: the interface
+  was set down by hand and the hub leaves it so ([What the hub restores](#what-the-hub-restores)).
 - **LAST HANDSHAKE** is normally less than 2 minutes ago: sessions are renewed every 2
   minutes while traffic flows.
 - The WAN VRF is the one the hub actually runs in, read from the running process.
@@ -355,7 +426,8 @@ is ever removed or changes meaning.
           "mtu": 1380,
           "addresses": ["10.255.1.0/31"],
           "vrf": "vrf-core",
-          "vrf_inherited": true
+          "vrf_inherited": true,
+          "admin_down": false
         }
       ]
     }
@@ -370,8 +442,10 @@ is ever removed or changes meaning.
   when unknown; `endpoint` and `last_handshake` before the first one.
   `persistent_keepalive_seconds` is `0` when off, `dead_timeout_seconds` `0` when off.
 - A peer without an interface of its own (not created by the hub) has `null` for
-  `interface`, `carrier`, `mtu`, `addresses`, `vrf`, `vrf_inherited` and
+  `interface`, `carrier`, `mtu`, `addresses`, `vrf`, `vrf_inherited`, `admin_down` and
   `dead_timeout_seconds`.
+- `admin_down` is `true` when the interface was set down by hand and the hub leaves it
+  down (added in 0.3.0; still schema 1, since fields are only added).
 - `vrf` is the VRF the interface is in; `vrf_inherited` says whether it follows
   `overlay_vrf`.
 - No key material: only public keys, and `has_preshared_key`.
@@ -476,6 +550,7 @@ igctl peer remove wan1 --interface nice
 | `--mtu N` | `MTU` | |
 | `--vrf NAME\|off` | `VRF` | without it, `add` uses the hub's `OverlayVRF` |
 | `--preshared-key-file PATH` | `PresharedKeyFile` | a file written by `igctl genpsk`, relative to the current directory |
+| `--up` | | `set` only: brings the interface up again after it was set down by hand (`admin down`) |
 
 - The values are checked with the rules of the config file, with the same messages. `set`
   checks the peer as it will be: its running settings with the options on top.
@@ -491,8 +566,9 @@ igctl peer remove wan1 --interface nice
 
   Make the same change in the file to keep it. The reload journal lists what it undid
   (`reason="added outside the config file"`, `restored=MTU`).
-- If the hub refuses the change (a VRF that does not exist, an address the kernel
-  refuses), `igctl` fails with the hub's errno and the hub's journal says why.
+- If the hub refuses the change (an address the kernel refuses, a VRF name taken by
+  another kind of link), `igctl` fails with the hub's errno and the hub's journal says
+  why. A VRF that does not exist is accepted: the interface stays down until it does.
 
 `wg set`, `wg show` and `wg showconf` still work on a hub for keys, endpoints and
 handshakes, but they know nothing of interfaces, carrier or VRFs.
@@ -608,6 +684,8 @@ when a peer is added; Prometheus' `rate()` and `increase()` handle the resets.
 | `interguard_peer_carrier_up` | gauge | 1 if the peer's interface has carrier (the tunnel works); only for peers with an interface |
 | `interguard_peer_carrier_up_changes_total` | counter | times the carrier went up |
 | `interguard_peer_carrier_down_changes_total` | counter | times the carrier went down (not counting the initial down when the interface is created) |
+| `interguard_interface_restores_total` | counter | times the hub restored the interface after an outside change ([What the hub restores](#what-the-hub-restores)) |
+| `interguard_interface_admin_down` | gauge | 1 while the interface is set down by hand and left down |
 
 "Under load" is wireguard-go's defense against handshake floods: while it lasts, a
 handshake is only processed if it carries a cookie proving its source address, and each
@@ -643,6 +721,16 @@ groups:
         expr: increase(interguard_peer_carrier_down_changes_total[1h]) > 5
         annotations:
           summary: "{{ $labels.interface }} on hub {{ $labels.hub }} went down {{ $value }} times in an hour"
+      - alert: InterGuardInterfaceRestored
+        # Something else changes the hub's interfaces: a network manager?
+        expr: increase(interguard_interface_restores_total[1h]) > 0
+        annotations:
+          summary: "{{ $labels.interface }} on hub {{ $labels.hub }} was restored {{ $value }} times in an hour"
+      - alert: InterGuardAdminDown
+        expr: interguard_interface_admin_down == 1
+        for: 1h
+        annotations:
+          summary: "{{ $labels.interface }} on hub {{ $labels.hub }} has been set down by hand for an hour"
       - alert: InterGuardInvalidPackets
         expr: rate(interguard_hub_invalid_mac1_packets_total[5m]) > 10
         for: 5m
@@ -773,7 +861,7 @@ Start with `interguard status` and `journalctl -u interguard@HUB`. The table in
 | `ConditionPathExists=/etc/interguard/wan1.conf was not met` | the instance name must match the file name: `interguard@wan1` reads `wan1.conf` |
 | `hub wan1 is already running (pid N)` | another process runs this hub, often a manual `interguard wan1`: stop it |
 | `interface w1-paris (...) already exists` | two hubs with the same `Prefix`, or a leftover interface: `ip -d link show w1-paris`, then `ip link del w1-paris` |
-| `VRF vrf-core: Link not found (VRFs are not created by InterGuard)` | the overlay VRF named in a `[Peer]` does not exist: create it in the network configuration |
+| `vrf-core is a dummy link, not a VRF` | the overlay VRF name is taken by another kind of link: fix the name, or the network configuration |
 | `Invalid VRF name` | the WAN VRF named in `wan1.env` does not exist (yet): create it in the network configuration, which runs before `network-online.target` |
 
 ### No handshake (`down (waiting for a handshake)`)
@@ -807,6 +895,22 @@ The two sides have not agreed on a session yet. In order:
    run in `vrf-wan1`, and `ip route show vrf vrf-wan1` must have a default route.
 5. **The details.** Set `LOG_LEVEL=verbose` in `wan1.env`, restart, and look for
    `Received handshake initiation` or `Sending handshake initiation` in the journal.
+
+### Interface down: `VRF vrf-core missing`
+
+The interface's overlay VRF does not exist: the hub keeps the interface down, without
+addresses, and brings it up as soon as the VRF is created
+([What the hub restores](#what-the-hub-restores)). Create the VRF in the network
+configuration (`ip -d link show type vrf` lists them), or fix the name in `OverlayVRF` or
+`VRF`.
+
+### Interface `admin down`
+
+Someone or something ran `ip link set w1-paris down`; the hub leaves it so. Bring it up
+with `igctl peer set wan1 --interface paris --up` (or reload). If it keeps going down, or
+the journal says `interface keeps changing: restores stopped`, another program manages
+InterGuard's interfaces: see
+[Keep network managers away](#keep-network-managers-away-from-interguard-interfaces).
 
 ### Interface goes down: `nothing received for ...`
 

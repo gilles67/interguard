@@ -7,7 +7,29 @@ All notable changes to InterGuard are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **The hub restores its interfaces after outside changes** (netlink events): an
+  interface deleted by hand is created again (the WireGuard session is kept), removed or
+  added addresses, a changed MTU, an interface moved out of its VRF are put back, each
+  restore logged (`INFO: interface restored ... restored=address found="..."`) and
+  counted (`interguard_interface_restores_total`, `interface_restores` in `get=1`). An
+  interface set down by hand is left down, shown as `admin down` by `interguard status`
+  and `igctl show` (`admin_down` in `get=1` and the JSON, metric
+  `interguard_interface_admin_down`), until `igctl peer set HUB --interface NAME --up`
+  (new), a reload or a restart. If something keeps changing an interface (more than 5
+  restores in 60 s), the hub stops restoring it for 5 minutes and logs an error: see
+  "Keep network managers away from InterGuard interfaces" in `docs/operations.md` for
+  systemd-networkd and NetworkManager.
+
 ### Changed
+
+- **A missing overlay VRF no longer stops the hub.** The interface is kept down, without
+  addresses and out of any VRF (so nothing leaks into the main table), with carrier down
+  (`VRF vrf-core missing`), and comes up in the VRF as soon as it exists; the same when
+  the VRF is deleted later. Before, the hub refused to start. `igctl peer set --vrf` to a
+  VRF that does not exist is now accepted the same way; a reload still refuses it. A name
+  taken by a link that is not a VRF is still an error.
 
 - **Building needs Go 1.26.3 or newer** (was 1.23.1, the version of upstream
   wireguard-go). The module follows the oldest Go release still supported by the Go team

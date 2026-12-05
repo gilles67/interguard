@@ -54,6 +54,7 @@ type jsonPeer struct {
 	Addresses                  []string `json:"addresses"`
 	VRF                        *string  `json:"vrf"`
 	VRFInherited               *bool    `json:"vrf_inherited"`
+	AdminDown                  *bool    `json:"admin_down"`
 }
 
 // orNull returns nil for the zero value, a pointer to v otherwise.
@@ -98,6 +99,8 @@ func JSON(hubs []*Hub, now time.Time) ([]byte, error) {
 				jp.VRF = orNull(l.VRF)
 				inherited := l.VRFInherited
 				jp.VRFInherited = &inherited
+				adminDown := l.AdminDown
+				jp.AdminDown = &adminDown
 			}
 			jh.Peers = append(jh.Peers, jp)
 		}

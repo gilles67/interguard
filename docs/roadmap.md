@@ -129,10 +129,11 @@ Goal: the hub survives whatever happens around it, and we know it from tests.
 
 - React to outside changes through netlink events: a peer interface deleted by hand, an
   address removed, an overlay VRF deleted and created again. The hub restores what the
-  config says and logs it.
+  config says and logs it. **Done** (`hub/restore.go`; an interface set down by hand is
+  respected, see `operations.md`, "What the hub restores").
 - A missing overlay VRF no longer stops the hub from starting (open question 2 of
   `design.md`): the interface stays out of the VRF and down, with a clear log, until the
-  VRF exists.
+  VRF exists. **Done.**
 - Soak test: 72 hours with rekeys, peers flapping and reloads, checking memory, goroutines
   and file descriptors do not grow.
 - Scale test: one hub with about 200 peers; start, reload and stop times.

@@ -14,6 +14,7 @@ peer: 0hiBD+5/b2bo+rXTT9i+zBJO43z9f+kps7/YxmICPW4=
 peer: vpLXa2CL958R9k+OOEylQxrDAE0mEfTdeDFsfHxWAyU=
   interface: w1-lyon
   carrier: down (nothing received for 1m20s)
+  link: admin down (set down by hand; igctl peer set --up brings it up)
   vrf: vrf-partner
   mtu: 1420
   addresses: 10.255.1.2/31, fe80::1/64

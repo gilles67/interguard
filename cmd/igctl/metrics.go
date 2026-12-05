@@ -138,6 +138,14 @@ var metrics = []metric{
 		peer: func(p *hubstate.Peer) (float64, bool) {
 			return float64(carrierCounters(p).CarrierDowns), p.Carrier != "" && p.Counters != nil
 		}},
+	{name: "interguard_interface_restores_total", typ: "counter", help: "Times the hub restored the peer's interface after an outside change (deleted, address, MTU or VRF changed).",
+		peer: func(p *hubstate.Peer) (float64, bool) {
+			return float64(carrierCounters(p).InterfaceRestores), p.Link != nil && p.Counters != nil
+		}},
+	{name: "interguard_interface_admin_down", typ: "gauge", help: "1 if the peer's interface was set down by hand and is left down, else 0.",
+		peer: func(p *hubstate.Peer) (float64, bool) {
+			return boolValue(p.Link != nil && p.Link.AdminDown), p.Link != nil
+		}},
 }
 
 func hubCounter(h *hubstate.Hub, f func(c *hubstate.Counters) float64) (float64, bool) {

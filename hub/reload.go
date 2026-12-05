@@ -33,6 +33,7 @@ type peerState struct {
 	mtu         int
 	addrs       []netip.Prefix // sorted
 	vrf         string         // "" inherits OverlayVRF, "off" is none, else a VRF
+	adminDown   bool           // running only: set down by hand, left down
 }
 
 func stateOf(p *config.Peer) peerState {
@@ -170,6 +171,8 @@ func parseRunning(get string) (*runningState, error) {
 			vrf, haveVRF = v, true
 		case "vrf_inherited":
 			inherit = v == "true"
+		case "admin_down":
+			cur.adminDown = v == "true"
 		}
 	}
 	finish()
@@ -347,6 +350,11 @@ func planReload(old, new *config.Config, run *runningState) *reloadPlan {
 		}
 		if rs.vrf != want.vrf {
 			field("VRF", ofile(func(s peerState) bool { return s.vrf != want.vrf }), "vrf", want.vrf)
+		}
+		if rs.adminDown {
+			// Set down by hand: a reload brings it up (interface_name with
+			// the same name, last).
+			field("up", false, "interface_name", want.name)
 		}
 		if len(lines) == 0 && len(changed) == 0 {
 			plan.untouched++

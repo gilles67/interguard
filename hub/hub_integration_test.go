@@ -152,11 +152,35 @@ func TestStartCreatesInterfaces(t *testing.T) {
 	waitGone(t, "t-b")
 }
 
+// TestStartMissingVRF: a missing VRF no longer stops the hub (see also
+// TestRestoreVRFMissing); a link of that name that is not a VRF does.
 func TestStartMissingVRF(t *testing.T) {
 	needRoot(t)
-	// No VRF: the first interface fails, and nothing is left behind.
-	if _, err := startTestHub(t, integrationConfig); err == nil || !strings.Contains(err.Error(), "VRF ig-test-vrf") {
-		t.Fatalf("error = %v, want a VRF error", err)
+	h, err := startTestHub(t, integrationConfig)
+	if err != nil {
+		t.Fatalf("the hub did not start: %v", err)
+	}
+	a, err := netlink.LinkByName("t-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Attrs().Flags&net.FlagUp != 0 || len(addrs(t, a)) != 0 {
+		t.Errorf("t-a is up or has addresses without its VRF: flags %v, %v", a.Attrs().Flags, addrs(t, a))
+	}
+	if b, err := netlink.LinkByName("t-b"); err != nil || b.Attrs().Flags&net.FlagUp == 0 {
+		t.Errorf("t-b (no VRF) not up: %v", err)
+	}
+	h.Close()
+	waitGone(t, "t-a")
+	waitGone(t, "t-b")
+
+	dummy := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "ig-test-vrf"}}
+	if err := netlink.LinkAdd(dummy); err != nil {
+		t.Fatal(err)
+	}
+	defer netlink.LinkDel(dummy)
+	if _, err := startTestHub(t, integrationConfig); err == nil || !strings.Contains(err.Error(), "ig-test-vrf is a dummy link, not a VRF") {
+		t.Fatalf("error = %v, want a not-a-VRF error", err)
 	}
 	waitGone(t, "t-a")
 	waitGone(t, "t-b")

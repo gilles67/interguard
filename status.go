@@ -94,9 +94,12 @@ func printStatus(w io.Writer, st *hubstate.Hub, now time.Time) {
 	tw.Flush()
 }
 
-// peerState is "up", or "down (reason)".
+// peerState is "up", "down (reason)", or "admin down" for an interface set
+// down by hand.
 func peerState(p *hubstate.Peer) string {
 	switch {
+	case p.Link != nil && p.Link.AdminDown:
+		return "admin down"
 	case p.Carrier == "":
 		return "-"
 	case p.Carrier == "down" && p.CarrierReason != "":

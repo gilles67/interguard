@@ -123,6 +123,16 @@ Landed so far:
   Prometheus text format themselves (no dependency; golden test). The hub serves no HTTP
   (it runs in its WAN VRF). `contrib/systemd/interguard-exporter.service` runs the
   exporter with no capability (`setpriv` after `ip vrf exec`). Port 10064.
+- Restores after outside changes (0.3.0): `hub/restore.go` (pure: `planRepair`, the fight
+  guard, logs) and `hub/restore_linux.go` (netlink subscriptions, one goroutine per hub,
+  repairs under the reload lock). The wanted state stays the device's (what `get=1`
+  reports); each repair runs under the UAPI lock through `device.Peer.RepairInterface`
+  (`device/peer_restore.go`: `Configure`, `Recreate` swaps in a new TUN and keeps the
+  session). A missing VRF is `*device.VRFMissingError` from `ConfigureLink`: the interface
+  is kept down without addresses, carrier down; `LinkStatus` (`AdminDown`, `VRFMissing`)
+  is reported by `get=1` (`admin_down`) and the carrier reason. Interfaces set down by
+  hand are left down until `interface_name` again (`igctl peer set --up`), a reload or a
+  restart.
 
 Next steps up to 1.0.0 are in
 [`docs/roadmap.md`](docs/roadmap.md).

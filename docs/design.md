@@ -117,7 +117,8 @@ uplink fails.
 - Underlay: chosen at launch with `ip vrf exec` (see 4); the daemon does nothing special.
 - Overlay: the daemon creates each peer's TUN, then if `VRF` is set does the equivalent of
   `ip link set w1-paris master vrf-core` via netlink, adds addresses and brings the link up.
-  VRFs themselves are managed by the administrator (whether to create missing ones is open).
+  VRFs themselves are managed by the administrator; a missing one keeps the interface down
+  until it exists (open question 2).
 - Alternative without netlink in the daemon: per-peer `PostUp` hooks calling `ip`. Simpler
   but less robust.
 
@@ -164,7 +165,12 @@ The plan from 0.1.0 to a stable 1.0.0 is in [roadmap.md](roadmap.md): 0.2.0 (liv
 1. Config: daemon-read config file + `igctl`, or raw UAPI only with `ip` hooks?
    Decided: the daemon reads the config file and does the netlink setup itself.
 2. Should the daemon create missing VRFs, or only attach interfaces to them?
-   Current behaviour: only attach; a missing VRF is a startup error.
+   Decided (0.3.0): only attach. A missing VRF is not an error: the interface is kept
+   down, out of any VRF and without addresses (so nothing leaks into the main table), with
+   carrier down, until the VRF exists; the hub watches netlink and enslaves it then
+   (`hub/restore.go`, [operations.md](operations.md#what-the-hub-restores)). Creating
+   VRFs would mean choosing their routing tables, which belongs to the network
+   configuration.
 3. Per-peer optional source filter in v1? Decided: no. Implemented in 0.1.0 (`AllowedIPs` in
    `[Peer]`, kept in a per-peer trie), removed in 0.2.0 because it does not fit BGP
    routers (see change 3); anti-spoofing is done with nftables on each interface.

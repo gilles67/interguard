@@ -60,6 +60,7 @@ type PeerCounters struct {
 	HandshakeTimeouts uint64 // initiations without answer
 	CarrierUps        uint64 // only for a peer with its own interface
 	CarrierDowns      uint64
+	InterfaceRestores uint64 // repairs after outside changes (0.3.0); only with Link
 }
 
 // Peer is the state of one peer of a hub.
@@ -85,6 +86,7 @@ type Link struct {
 	VRF          string // "": none
 	VRFInherited bool   // VRF follows the hub's overlay VRF
 	DeadTimeout  time.Duration
+	AdminDown    bool // set down from outside, left down by the hub (0.3.0)
 }
 
 // Parse reads a UAPI get reply, up to the blank line that ends it. name is
@@ -230,6 +232,10 @@ func Parse(name string, r io.Reader) (*Hub, error) {
 			link().VRFInherited = value == "true"
 		case "dead_timeout":
 			link().DeadTimeout = time.Duration(num()) * time.Second
+		case "admin_down":
+			link().AdminDown = value == "true"
+		case "interface_restores":
+			peerCounters().InterfaceRestores = unsigned(value)
 		case "handshake_timeouts":
 			peerCounters().HandshakeTimeouts = unsigned(value)
 		case "carrier_up_changes":

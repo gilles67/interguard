@@ -34,3 +34,5 @@ func (linkManager) SetLinkUp(string) error { return errNotLinux }
 func checkReload(*reloadPlan) error { return errNotLinux }
 
 func waitLinkGone(string, time.Duration) error { return nil }
+
+func (h *Hub) watchLinks(<-chan struct{}) {}
