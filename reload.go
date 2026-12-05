@@ -24,8 +24,8 @@ import (
 	"time"
 
 	"github.com/gilles67/interguard/config"
-	"github.com/gilles67/interguard/device"
 	"github.com/gilles67/interguard/hub"
+	"github.com/gilles67/interguard/iglog"
 	"golang.org/x/sys/unix"
 )
 
@@ -111,29 +111,28 @@ func readReloadResult(hubName string) (reloadResult, error) {
 
 // reloadHub reloads the hub's config file and records the result. It runs
 // in the hub's signal goroutine, so reloads never overlap.
-func reloadHub(h *hub.Hub, hubName, path string, logger *device.Logger, infof func(string, ...any)) {
+func reloadHub(h *hub.Hub, hubName, path string, log *iglog.Logger) {
 	r := reloadResult{started: time.Now()}
-	infof("reload: reading %s", path)
+	log.Info("reload: reading the config file", "file", path)
 	cfg, err := config.Load(path)
 	if err == nil {
 		for _, w := range cfg.Warnings {
-			infof("reload: %s:%d: warning: %s", path, w.Line, w.Msg)
+			log.Warn("reload: config warning", "file", path, "line", w.Line, "warning", w.Msg)
 		}
 		r.summary, err = h.Reload(cfg)
 	}
 	r.finished = time.Now()
 	if err != nil {
-		for _, line := range strings.Split(err.Error(), "\n") {
-			r.errors = append(r.errors, line)
-			logger.Errorf("Reload failed: %s", line)
+		r.errors = strings.Split(err.Error(), "\n")
+		for _, line := range r.errors {
+			log.Error("reload failed, the hub keeps running", "error", line)
 		}
-		logger.Errorf("Reload failed: the hub keeps running")
 	} else {
 		r.ok = true
-		infof("reload: done: %s", r.summary)
+		log.Info("reload: done", "summary", r.summary)
 	}
 	if err := writeReloadResult(hubName, r); err != nil {
-		logger.Errorf("Unable to write the reload result: %v", err)
+		log.Error("unable to write the reload result", "file", reloadPath(hubName), "error", err)
 	}
 }
 

@@ -64,7 +64,7 @@ behaviours are worth knowing, neither of which breaks VRFs:
 At startup each hub logs where its port is:
 
 ```
-INFO: (wan1) ... UDP port 51820 in WAN VRF vrf-wan1
+INFO: hub started hub=wan1 interfaces=2 port=51820 wan_vrf=vrf-wan1
 ```
 
 and `interguard status` shows it: `hub wan1 (WAN VRF vrf-wan1): ...`.
@@ -174,7 +174,7 @@ Day to day:
 
 ```sh
 systemctl status interguard@wan1
-journalctl -u interguard@wan1 -f      # carrier changes are INFO lines
+journalctl -u interguard@wan1 -f      # carrier changes are INFO lines (-g 'interface=w1-paris' for one)
 interguard status                     # every hub, its WAN VRF and its peers
 wg show wan1                          # keys, endpoints, handshakes
 ```
@@ -244,7 +244,7 @@ A DNS server that is only reachable from another VRF does not answer the hub:
 The hub then logs, once:
 
 ```
-INFO: (wan1) ... warning: DNS servers in /etc/resolv.conf unreachable from VRF vrf-wan1 (...)
+WARNING: DNS servers in /etc/resolv.conf unreachable from VRF vrf-wan1 hub=wan1 error="..." hint="..."
 ```
 
 and keeps retrying; peers whose name never resolved have no endpoint and only come up

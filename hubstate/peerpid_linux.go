@@ -3,7 +3,7 @@
  * Copyright (C) 2026 gilles67.
  */
 
-package main
+package hubstate
 
 import (
 	"net"

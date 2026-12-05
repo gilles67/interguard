@@ -68,7 +68,7 @@ func runningAs(cfg *config.Config) *runningState {
 func planText(p *reloadPlan) string {
 	var b strings.Builder
 	for _, a := range p.actions {
-		b.WriteString("# " + a.desc + "\n" + a.uapi)
+		b.WriteString("# " + a.String() + "\n" + a.uapi)
 	}
 	return b.String()
 }
@@ -98,11 +98,11 @@ func TestReloadNothingChanged(t *testing.T) {
 }
 
 func TestReloadPeerRemovedAndAdded(t *testing.T) {
-	checkPlan(t, rlHub+rlParis+rlLyon, rlHub+rlParis, `# w1-lyon: removed (removed from the config file)
+	checkPlan(t, rlHub+rlParis+rlLyon, rlHub+rlParis, `# peer removed interface=w1-lyon peer=vpLXa2CL reason="removed from the config file"
 public_key=`+lyonHex+`
 remove=true
 `)
-	p := checkPlan(t, rlHub+rlParis, rlHub+rlParis+rlLyon, `# w1-lyon: added
+	p := checkPlan(t, rlHub+rlParis, rlHub+rlParis+rlLyon, `# peer added interface=w1-lyon peer=vpLXa2CL
 public_key=`+lyonHex+`
 endpoint=198.51.100.20:51820
 persistent_keepalive_interval=25
@@ -124,7 +124,7 @@ func TestReloadPeerChanged(t *testing.T) {
 		"Address = 10.255.1.2/31, fe80::1/64", "Address = 10.255.1.4/31\nAddress = fe80::1/64",
 	).Replace(rlLyon)
 	p := checkPlan(t, rlHub+rlParis+rlLyon, rlHub+rlParis+changed,
-		`# w1-lyon: changed Endpoint, PresharedKey, PersistentKeepalive, DeadTimeout, MTU, Address, VRF
+		`# peer changed interface=w1-lyon peer=vpLXa2CL changed="Endpoint, PresharedKey, PersistentKeepalive, DeadTimeout, MTU, Address, VRF"
 public_key=`+lyonHex+`
 endpoint=198.51.100.21:51820
 preshared_key=`+pskHex+`
@@ -141,7 +141,7 @@ vrf=off
 	}
 
 	// And back: the preshared key is cleared with zeros, VRF inherits again.
-	checkPlan(t, rlHub+changed, rlHub+rlLyon, `# w1-lyon: changed Endpoint, PresharedKey, PersistentKeepalive, DeadTimeout, MTU, Address, VRF
+	checkPlan(t, rlHub+changed, rlHub+rlLyon, `# peer changed interface=w1-lyon peer=vpLXa2CL changed="Endpoint, PresharedKey, PersistentKeepalive, DeadTimeout, MTU, Address, VRF"
 public_key=`+lyonHex+`
 endpoint=198.51.100.20:51820
 preshared_key=`+strings.Repeat("0", 64)+`
@@ -155,7 +155,7 @@ vrf=
 `)
 
 	// To another VRF: the VRF is checked before the reload.
-	p = checkPlan(t, rlHub+rlLyon, rlHub+rlLyon+"VRF = vrf-other\n", `# w1-lyon: changed VRF
+	p = checkPlan(t, rlHub+rlLyon, rlHub+rlLyon+"VRF = vrf-other\n", `# peer changed interface=w1-lyon peer=vpLXa2CL changed=VRF
 public_key=`+lyonHex+`
 vrf=vrf-other
 `)
@@ -167,7 +167,7 @@ vrf=vrf-other
 func TestReloadEndpointRemoved(t *testing.T) {
 	// UAPI cannot clear an endpoint: logged, nothing sent.
 	p := checkPlan(t, rlHub+rlLyon, rlHub+strings.Replace(rlLyon, "Endpoint = 198.51.100.20:51820\n", "", 1),
-		"# w1-lyon: changed Endpoint (removed: the last endpoint is kept until a restart)\n")
+		"# peer changed interface=w1-lyon peer=vpLXa2CL changed=Endpoint note=\"Endpoint removed: the last endpoint is kept until a restart\"\n")
 	if p.actions[0].uapi != "" {
 		t.Errorf("UAPI lines: %q", p.actions[0].uapi)
 	}
@@ -176,10 +176,10 @@ func TestReloadEndpointRemoved(t *testing.T) {
 func TestReloadRecreated(t *testing.T) {
 	// Same key, new interface name: remove and add.
 	p := checkPlan(t, rlHub+rlLyon, rlHub+strings.Replace(rlLyon, "Interface = lyon", "Interface = lyon2", 1),
-		`# w1-lyon: interface recreated (was w1-lyon), removing the peer
+		`# interface recreated, peer removed interface=w1-lyon peer=vpLXa2CL from=w1-lyon to=w1-lyon2
 public_key=`+lyonHex+`
 remove=true
-# w1-lyon2: interface recreated (was w1-lyon), adding the peer
+# interface recreated, peer added interface=w1-lyon2 peer=vpLXa2CL from=w1-lyon to=w1-lyon2
 public_key=`+lyonHex+`
 endpoint=198.51.100.20:51820
 persistent_keepalive_interval=25
@@ -195,10 +195,10 @@ interface_name=lyon2
 
 	// Same interface name, new key: the old peer goes, the new one comes.
 	p = checkPlan(t, rlHub+rlLyon, rlHub+strings.Replace(rlLyon, "vpLXa2CL958R9k+OOEylQxrDAE0mEfTdeDFsfHxWAyU=", niceKey, 1),
-		`# w1-lyon: removed (removed from the config file)
+		`# peer removed interface=w1-lyon peer=vpLXa2CL reason="removed from the config file"
 public_key=`+lyonHex+`
 remove=true
-# w1-lyon: added
+# peer added interface=w1-lyon peer=0hiBD+5/
 public_key=`+niceHex+`
 endpoint=198.51.100.20:51820
 persistent_keepalive_interval=25
@@ -217,16 +217,16 @@ interface_name=lyon
 func TestReloadHubSettings(t *testing.T) {
 	p := checkPlan(t, rlHub+rlParis+rlLyon+"VRF = vrf-own\n",
 		strings.Replace(rlHub, "OverlayVRF = vrf-core", "OverlayVRF = vrf-new\nFwMark = 0x10", 1)+rlParis+rlLyon+"VRF = vrf-own\n",
-		`# FwMark changed to 16
+		`# FwMark changed from=0 to=16
 fwmark=16
-# OverlayVRF changed to vrf-new: interfaces that inherit it move
+# OverlayVRF changed, inherited interfaces move from=vrf-core to=vrf-new
 overlay_vrf=vrf-new
 `)
 	if p.untouched != 2 || p.actions[1].vrfs[0] != "vrf-new" {
 		t.Errorf("untouched %d, VRFs %q", p.untouched, p.actions[1].vrfs)
 	}
 	checkPlan(t, rlHub+rlParis, strings.Replace(rlHub, "OverlayVRF = vrf-core\n", "", 1)+rlParis,
-		"# OverlayVRF removed: interfaces that inherit it move\noverlay_vrf=\n")
+		"# OverlayVRF changed, inherited interfaces move from=vrf-core to=none\noverlay_vrf=\n")
 }
 
 func TestReloadOrder(t *testing.T) {
@@ -235,16 +235,16 @@ func TestReloadOrder(t *testing.T) {
 	new := strings.Replace(rlHub, "vrf-core", "vrf-new", 1) +
 		strings.Replace(rlParis, "Address = 10.255.1.0/31", "Address = 10.255.1.8/31", 1) +
 		strings.Replace(rlLyon, "vpLXa2CL958R9k+OOEylQxrDAE0mEfTdeDFsfHxWAyU=", niceKey, 1)
-	p := checkPlan(t, old, new, `# w1-lyon: removed (removed from the config file)
+	p := checkPlan(t, old, new, `# peer removed interface=w1-lyon peer=vpLXa2CL reason="removed from the config file"
 public_key=`+lyonHex+`
 remove=true
-# OverlayVRF changed to vrf-new: interfaces that inherit it move
+# OverlayVRF changed, inherited interfaces move from=vrf-core to=vrf-new
 overlay_vrf=vrf-new
-# w1-paris: changed Address
+# peer changed interface=w1-paris peer=q/fHJtlD changed=Address
 public_key=`+parisHex+`
 replace_addresses=true
 address=10.255.1.8/31
-# w1-lyon: added
+# peer added interface=w1-lyon peer=0hiBD+5/
 public_key=`+niceHex+`
 endpoint=198.51.100.20:51820
 persistent_keepalive_interval=25
@@ -278,16 +278,16 @@ func TestReloadRestoresLiveChanges(t *testing.T) {
 	run.overlayVRF = "vrf-live"
 
 	p := mustPlan(t, cfg, cfg, run)
-	want := `# w1-nice: removed (added outside the config file)
+	want := `# peer removed interface=w1-nice peer=0hiBD+5/ reason="added outside the config file"
 public_key=` + niceHex + `
 remove=true
-# OverlayVRF changed to vrf-core: interfaces that inherit it move
+# OverlayVRF changed, inherited interfaces move from=vrf-live to=vrf-core
 overlay_vrf=vrf-core
-# w1-paris: restored MTU, VRF (changed outside the config file)
+# peer changed interface=w1-paris peer=q/fHJtlD restored="MTU, VRF" reason="changed outside the config file"
 public_key=` + parisHex + `
 mtu=1420
 vrf=
-# w1-lyon: added (it had been removed outside the config file)
+# peer added interface=w1-lyon peer=vpLXa2CL reason="removed outside the config file"
 public_key=` + lyonHex + `
 endpoint=198.51.100.20:51820
 persistent_keepalive_interval=25
@@ -308,7 +308,7 @@ interface_name=lyon
 	paris.mtu, paris.keepalive = 1300, 5
 	run.peers[parisKey] = paris
 	p = mustPlan(t, cfg, new, run)
-	if got := p.actions[0].desc; got != "w1-paris: changed MTU; restored PersistentKeepalive (changed outside the config file)" {
+	if got := p.actions[0].String(); got != `peer changed interface=w1-paris peer=q/fHJtlD changed=MTU restored=PersistentKeepalive reason="changed outside the config file"` {
 		t.Errorf("desc %q", got)
 	}
 }
@@ -329,14 +329,14 @@ func TestReloadHostEndpoint(t *testing.T) {
 	// A host name is never resolved by the plan: the resolver sets it after
 	// the reload, so a DNS problem never fails a reload.
 	host := strings.Replace(rlParis, "203.0.113.10:51820", "vpn.example.com:51820", 1)
-	p := checkPlan(t, rlHub+rlParis, rlHub+host, "# w1-paris: changed Endpoint (resolved next)\n")
+	p := checkPlan(t, rlHub+rlParis, rlHub+host, "# peer changed interface=w1-paris peer=q/fHJtlD changed=Endpoint note=\"Endpoint resolved after the reload\"\n")
 	if p.actions[0].uapi != "" {
 		t.Errorf("UAPI lines: %q", p.actions[0].uapi)
 	}
 	// Back to an address: set by the plan.
-	checkPlan(t, rlHub+host, rlHub+rlParis, "# w1-paris: changed Endpoint\npublic_key="+parisHex+"\nendpoint=203.0.113.10:51820\n")
+	checkPlan(t, rlHub+host, rlHub+rlParis, "# peer changed interface=w1-paris peer=q/fHJtlD changed=Endpoint\npublic_key="+parisHex+"\nendpoint=203.0.113.10:51820\n")
 	// A new peer with a host name: created without endpoint.
-	p = checkPlan(t, rlHub+rlLyon, rlHub+rlLyon+host, `# w1-paris: added
+	p = checkPlan(t, rlHub+rlLyon, rlHub+rlLyon+host, `# peer added interface=w1-paris peer=q/fHJtlD
 public_key=`+parisHex+`
 persistent_keepalive_interval=25
 dead_timeout=80

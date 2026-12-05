@@ -9,6 +9,9 @@ All notable changes to InterGuard are listed here. The format follows
 
 ### Added
 
+- **`interguard status --json`**: the state of every running hub (or the ones named) as one
+  JSON document, an API from 1.0.0 on (`"schema": 1`, snake_case, RFC 3339 UTC times,
+  `null` for absent values, no key material). Documented in `docs/operations.md`, "Status".
 - **Live reload**: `systemctl reload interguard@HUB` (or `interguard reload HUB`, or SIGHUP)
   reads the config file again and applies only the differences: peers added, removed or
   changed (endpoint, keys, keepalive, dead timeout, MTU, addresses, VRF), `OverlayVRF`,
@@ -39,6 +42,14 @@ All notable changes to InterGuard are listed here. The format follows
 
 ### Changed
 
+- **Log format** of InterGuard's own lines (carrier, start, reload, endpoint resolution):
+  `LEVEL: message key=value ...` with stable keys (`hub`, `interface`, `peer`, `reason`,
+  `error`, `from`, `to`), for example
+  `INFO: carrier up hub=wan1 interface=w1-paris reason="handshake completed"`, instead of
+  `INFO: (wan1) DATE w1-paris: carrier up (handshake completed)`. Filter with
+  `journalctl -g 'interface=w1-paris'`. Lines from the code inherited from wireguard-go are
+  unchanged. Scripts that matched the old carrier lines must be updated. `LOG_LEVEL` keeps
+  its values and meaning (documented in `docs/operations.md`, "Logs").
 - **An `Endpoint` host name that does not resolve no longer stops the hub** (at startup or
   on reload): the peer is created without endpoint, and the name is retried in the
   background (5 s, doubling, up to 2 min). Resolved names are checked again every 30 s

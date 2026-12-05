@@ -184,8 +184,8 @@ Things to know when reading the times:
 `$TMPDIR/interguard-bgp-logs`, i.e. `/tmp/interguard-bgp-logs`), one directory per
 scenario:
 
-- `hub-interguard.log`: InterGuard, with `INFO:` lines for every carrier change and its
-  reason;
+- `hub-interguard.log`: InterGuard, with an `INFO: carrier up|down ... reason=...` line
+  for every carrier change;
 - `site1-wireguard-go.log`, `site2-wireguard-go.log`;
 - `NS-DAEMON.log` for each FRR daemon (`hub-bgpd.log`, `site1-bfdd.log`...), and
   `NS-frr-start.log` for startup and config loading.

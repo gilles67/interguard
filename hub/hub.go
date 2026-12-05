@@ -20,17 +20,17 @@ import (
 	"github.com/gilles67/interguard/config"
 	"github.com/gilles67/interguard/conn"
 	"github.com/gilles67/interguard/device"
+	"github.com/gilles67/interguard/iglog"
 )
 
 // Hub is a running hub.
 type Hub struct {
-	dev    *device.Device
-	name   string
-	logger *device.Logger
-	infof  func(format string, args ...any)
-	res    *resolver // endpoints given by host name
-	stop   chan struct{}
-	once   sync.Once
+	dev  *device.Device
+	name string
+	log  *iglog.Logger
+	res  *resolver // endpoints given by host name
+	stop chan struct{}
+	once sync.Once
 
 	reloadMu sync.Mutex     // serializes reloads
 	cfg      *config.Config // the config the hub runs, guarded by reloadMu
@@ -40,11 +40,12 @@ type Hub struct {
 type Options struct {
 	// Name is the hub's name (wan1), for messages.
 	Name string
-	// Logger receives the device logs. Required.
+	// Logger receives the logs of the device code inherited from
+	// wireguard-go, in its own format. Required.
 	Logger *device.Logger
-	// Infof receives state changes worth showing by default, such as carrier
-	// changes. Nil: Logger.Verbosef.
-	Infof func(format string, args ...any)
+	// Log receives InterGuard's own lines (carrier, reload, resolver).
+	// Nil: discarded.
+	Log *iglog.Logger
 	// WANVRF is the VRF the hub runs in, for DNS messages. Empty: default.
 	WANVRF string
 }
@@ -55,10 +56,7 @@ type Options struct {
 // everything created so far is removed.
 func Start(cfg *config.Config, opts Options) (*Hub, error) {
 	logger := opts.Logger
-	infof := opts.Infof
-	if infof == nil {
-		infof = logger.Verbosef
-	}
+	log := opts.Log
 
 	if err := checkFreeNames(cfg); err != nil {
 		return nil, err
@@ -66,7 +64,7 @@ func Start(cfg *config.Config, opts Options) (*Hub, error) {
 	uapi := uapiConfig(cfg)
 
 	dev := device.NewDevice(nil, conn.NewDefaultBind(), logger)
-	dev.SetInterfaceManager(newLinkManager(infof))
+	dev.SetInterfaceManager(newLinkManager(log))
 	if err := dev.IpcSet(uapi); err != nil {
 		dev.Close() // also closes the TUNs attached so far
 		return nil, fmt.Errorf("unable to configure device: %w", unwrapIPC(err))
@@ -80,11 +78,11 @@ func Start(cfg *config.Config, opts Options) (*Hub, error) {
 	if name == "" {
 		name = "HUB"
 	}
-	h := &Hub{dev: dev, name: name, logger: logger, infof: infof, cfg: cfg, stop: make(chan struct{})}
+	h := &Hub{dev: dev, name: name, log: log, cfg: cfg, stop: make(chan struct{})}
 
 	// Endpoints given by host name are resolved in the background: a name
 	// that does not resolve never stops the hub.
-	h.res = newResolver(devEndpoints{dev}, net.ResolveUDPAddr, time.Now, infof, opts.WANVRF)
+	h.res = newResolver(devEndpoints{dev}, net.ResolveUDPAddr, time.Now, log, opts.WANVRF)
 	fresh := map[config.Key]bool{}
 	for _, p := range cfg.Peers {
 		fresh[p.PublicKey] = true
@@ -168,7 +166,7 @@ func (h *Hub) Reload(cfg *config.Config) (string, error) {
 				return "", h.reloadFailed(plan, i, err)
 			}
 		}
-		h.infof("reload: %s", a.desc)
+		h.log.Info("reload: "+a.msg, a.kv...)
 	}
 	h.cfg = cfg
 	fresh := map[config.Key]bool{}
@@ -185,17 +183,17 @@ func (h *Hub) Reload(cfg *config.Config) (string, error) {
 // which were not, and returns the error to report.
 func (h *Hub) reloadFailed(plan *reloadPlan, failed int, err error) error {
 	n := len(plan.actions)
-	what := plan.actions[failed].desc
-	h.logger.Errorf("Reload failed at step %d of %d (%s): %v", failed+1, n, what, err)
+	what := plan.actions[failed].String()
+	h.log.Error("reload failed", "step", fmt.Sprintf("%d/%d", failed+1, n), "action", what, "error", err)
 	for i, a := range plan.actions {
 		state := "applied"
 		switch {
 		case i == failed:
-			state = "FAILED, maybe partly applied"
+			state = "failed, maybe partly applied"
 		case i > failed:
 			state = "not applied"
 		}
-		h.logger.Errorf("Reload step %d of %d, %s: %s", i+1, n, state, a.desc)
+		h.log.Error("reload step "+state, append([]any{"step", fmt.Sprintf("%d/%d", i+1, n), "action", a.msg}, a.kv...)...)
 	}
 	return fmt.Errorf("failed at step %d of %d (%s): %v; %d steps applied, %d not applied (see the log); "+
 		"fix the file and reload again", failed+1, n, what, err, failed, n-failed-1)

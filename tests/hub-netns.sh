@@ -92,6 +92,7 @@ nb() { ip netns exec "$nsb" "$@"; }
 ping4="ping -4 -c 3 -i 0.2 -W 2"
 ping6="ping -6 -c 3 -i 0.2 -W 2"
 link_exists() { nh ip link show "$1" >/dev/null 2>&1; }
+carrier_logs() { grep -cE "^INFO: carrier (up|down) hub=[^ ]+ interface=$1 " "$tmp/hub.log"; }
 # uapi HUB: sends stdin, a UAPI request ending with a blank line, to the
 # hub's socket and prints the reply.
 uapi() {
@@ -250,7 +251,7 @@ check "check: t-a in no VRF (VRF = off)" grep -q "vrf            (none: VRF = of
 check "check: warns about a key file outside /etc/interguard" grep -q "$tmp/hub.key: warning: key file outside /etc/interguard/" "$tmp/check.err"
 check "hub created t-a and t-b" wait_for eval 'link_exists t-a && link_exists t-b'
 check_not "t-a has no carrier before any peer runs" has_carrier t-a
-check "t-a carrier down logged" grep -q "t-a: carrier down (waiting for a handshake)" "$tmp/hub.log"
+check "t-a carrier down logged" grep -qF "INFO: carrier down hub=$hub interface=t-a reason=\"waiting for a handshake\"" "$tmp/hub.log"
 
 # --- standard wireguard-go peers ----------------------------------------------
 
@@ -273,7 +274,7 @@ start_peer "$nsb" wgb "$tmp/b.key" 192.168.20.2/30 10.0.2.1:51820
 
 check "t-a gets carrier after the handshake" wait_for has_carrier t-a
 check "t-b gets carrier after the handshake" wait_for has_carrier t-b
-check "t-a carrier up logged" grep -q "t-a: carrier up (handshake completed)" "$tmp/hub.log"
+check "t-a carrier up logged" grep -qF "INFO: carrier up hub=$hub interface=t-a reason=\"handshake completed\"" "$tmp/hub.log"
 check "t-b is in VRF vrf-core" sh -c "ip -n $nsh -d link show t-b | grep -q 'vrf_slave table 100'"
 check_not "t-a is in no VRF" sh -c "ip -n $nsh -d link show t-a | grep -q vrf_slave"
 check "t-a has MTU 1420" sh -c "ip -n $nsh link show t-a | grep -q 'mtu 1420'"
@@ -291,6 +292,20 @@ check "IPv6 link-local b -> hub" nb $ping6 fe80::1%wgb
 check "interguard status shows t-a up" sh -c "'$interguard' status $hub | grep -E '^  t-a +up '"
 check "interguard status lists every hub" sh -c "'$interguard' status | grep -q 'hub $hub'"
 check "wg show still works" wg show "$hub"
+"$interguard" status --json "$hub" >"$tmp/status.json"
+check "status --json: schema 1, both interfaces, carriers up" python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["schema"] == 1, d
+h = d["hubs"][0]
+assert h["name"] == sys.argv[2] and h["prefix"] == "t-" and h["overlay_vrf"] == "vrf-core", h
+peers = {p["interface"]: p for p in h["peers"]}
+assert peers["t-a"]["carrier"] == "up" and peers["t-a"]["vrf"] is None and peers["t-a"]["vrf_inherited"] is False, peers["t-a"]
+assert peers["t-b"]["vrf"] == "vrf-core" and peers["t-b"]["vrf_inherited"] is True, peers["t-b"]
+assert peers["t-a"]["has_preshared_key"] is True and peers["t-a"]["last_handshake_seconds_ago"] >= 0, peers["t-a"]
+' "$tmp/status.json" "$hub"
+check "status --json holds no key material" sh -c "! grep -qF -e '$(cat "$tmp/hub.key")' -e '$(cat "$tmp/a.psk")' '$tmp/status.json'"
+check "logs filter on keys (interface=t-a)" grep -q " interface=t-a " "$tmp/hub.log"
 check "wg show lists both peers" sh -c "wg show '$hub' peers | wc -l | grep -qx 2"
 check "wg showconf still works" sh -c "wg showconf '$hub' | grep -q '^ListenPort = 51820'"
 printf 'get=1\n\n' | uapi "$hub" >"$tmp/get.out"
@@ -307,7 +322,7 @@ if wait_secs 10 eval '! has_carrier t-a'; then
 else
 	fail "t-a loses carrier after the cut"
 fi
-check "t-a carrier down logged with the reason" grep -q "t-a: carrier down (nothing received for 3s)" "$tmp/hub.log"
+check "t-a carrier down logged with the reason" grep -qF "interface=t-a reason=\"nothing received for 3s\"" "$tmp/hub.log"
 check "status shows the reason" sh -c "'$interguard' status $hub | grep -q 'down (nothing received for 3s)'"
 check "t-b keeps its carrier" has_carrier t-b
 
@@ -371,13 +386,13 @@ conf=$tmp/conf/$hub.conf
 cp "$conf" "$tmp/conf.orig"
 a_hs=$(wg show "$hub" latest-handshakes | awk -v k="$(cat "$tmp/a.pub")" '$1 == k { print $2 }')
 a_index=$(nh cat /sys/class/net/t-a/ifindex)
-a_carrier_logs=$(grep -c "t-a: carrier" "$tmp/hub.log")
+a_carrier_logs=$(carrier_logs t-a)
 reload() { "$interguard" reload "$hub" >"$tmp/reload.out" 2>&1; }
 
 sed -i 's|^Address = 192.168.20.1/30, fe80::1/64|Address = 192.168.21.1/30, fe80::1/64|' "$conf"
 check "reload: b's address" reload
 check "reload: summary" grep -qx "hub $hub reloaded: 1 changed; 1 peer untouched" "$tmp/reload.out"
-check "reload: change logged" grep -q "reload: t-b: changed Address" "$tmp/hub.log"
+check "reload: change logged" grep -qE "^INFO: reload: peer changed hub=$hub interface=t-b peer=[^ ]+ changed=Address$" "$tmp/hub.log"
 nb ip addr add 192.168.21.2/30 dev wgb
 check "reload: hub -> b on the new address" nh $ping4 -I vrf-core 192.168.21.2
 
@@ -398,7 +413,7 @@ check "reload: hub -> b again" nh $ping4 -I vrf-core 192.168.20.2
 sed -i 's|^ListenPort = 51820|&\nPrefix = again|' "$conf"
 check_not "reload: invalid file fails" reload
 check "reload: error names the file and line" grep -q "$hub.conf:5: Prefix is set twice" "$tmp/reload.out"
-check "reload: failure logged" grep -q "Reload failed: the hub keeps running" "$tmp/hub.log"
+check "reload: failure logged" grep -q "^ERROR: reload failed, the hub keeps running hub=$hub error=" "$tmp/hub.log"
 check "reload: t-b untouched after the failure" has_carrier t-b
 
 # ListenPort needs a restart.
@@ -410,7 +425,7 @@ check "reload: unchanged file, no change" sh -c "'$interguard' reload $hub | gre
 
 check "reload: a kept its handshake" test "$(wg show "$hub" latest-handshakes | awk -v k="$(cat "$tmp/a.pub")" '$1 == k { print $2 }')" = "$a_hs"
 check "reload: t-a never recreated" test "$(nh cat /sys/class/net/t-a/ifindex)" = "$a_index"
-check "reload: no carrier change on t-a" test "$(grep -c "t-a: carrier" "$tmp/hub.log")" = "$a_carrier_logs"
+check "reload: no carrier change on t-a" test "$(carrier_logs t-a)" = "$a_carrier_logs"
 check "reload: a still answers" nh $ping4 192.168.10.2
 
 # Removing a peer deletes its interface only.
@@ -422,7 +437,7 @@ check "t-b still works" nh $ping4 -I vrf-core 192.168.20.2
 # carrier stay; only what changed is applied.
 b_key=$(key_hex "$tmp/b.pub")
 b_index=$(nh cat /sys/class/net/t-b/ifindex)
-b_carrier_logs=$(grep -c "t-b: carrier" "$tmp/hub.log")
+b_carrier_logs=$(carrier_logs t-b)
 check "UAPI: replace t-b's addresses" uapi_set "$hub" "public_key=$b_key" replace_addresses=true \
 	address=192.168.30.1/30 address=fe80::1/64
 nb ip addr add 192.168.30.2/30 dev wgb
@@ -439,7 +454,7 @@ check "UAPI: live MTU change" uapi_set "$hub" "public_key=$b_key" mtu=1380
 check "t-b has MTU 1380" sh -c "ip -n $nsh link show t-b | grep -q 'mtu 1380'"
 check "t-b was never recreated" test "$(nh cat /sys/class/net/t-b/ifindex)" = "$b_index"
 check "t-b kept its carrier" has_carrier t-b
-check "no carrier change logged for t-b" test "$(grep -c "t-b: carrier" "$tmp/hub.log")" = "$b_carrier_logs"
+check "no carrier change logged for t-b" test "$(carrier_logs t-b)" = "$b_carrier_logs"
 check_not "UAPI: renaming refused" uapi_set "$hub" "public_key=$b_key" interface_name=other
 check "UAPI error names the peer and key" grep -q "interface_name=other: the interface is t-b: renaming is not supported" "$tmp/hub.log"
 
@@ -468,15 +483,15 @@ EOF
 	c_endpoint() { wg show "$hub" endpoints | awk -v k="$(cat "$tmp/c2.pub")" '$1 == k { print $2 }'; }
 	check "DNS: reload with a name that does not resolve succeeds" reload
 	check "DNS: t-c created anyway" link_exists t-c
-	check "DNS: warning logged" wait_for grep -q "t-c: warning: endpoint peer-c.test:51820 does not resolve" "$tmp/hub.log"
+	check "DNS: warning logged" wait_for grep -qE "^WARNING: endpoint does not resolve, .* hub=$hub interface=t-c peer=[^ ]+ endpoint=peer-c.test:51820 " "$tmp/hub.log"
 	check "DNS: no endpoint yet" test "$(c_endpoint)" = "(none)"
 	check "DNS: unreachable servers said once" wait_secs 15 grep -q "DNS servers in /etc/resolv.conf unreachable from the default VRF" "$tmp/hub.log"
 	printf '10.0.3.3 peer-c.test\n' >>"$tmp/hosts"
 	check "DNS: resolved at a retry" wait_secs 30 eval '[[ $(c_endpoint) == 10.0.3.3:51820 ]]'
-	check "DNS: resolution logged" grep -q "t-c: endpoint peer-c.test:51820 resolved to 10.0.3.3:51820" "$tmp/hub.log"
+	check "DNS: resolution logged" grep -qE "^INFO: endpoint resolved hub=$hub interface=t-c peer=[^ ]+ endpoint=peer-c.test:51820 to=10.0.3.3:51820$" "$tmp/hub.log"
 	printf '127.0.0.1 localhost\n10.0.3.4 peer-c.test\n' >"$tmp/hosts"
 	check "DNS: new address found (no handshake: checked every 30 s)" wait_secs 45 eval '[[ $(c_endpoint) == 10.0.3.4:51820 ]]'
-	check "DNS: change logged" grep -q "t-c: endpoint peer-c.test:51820 now resolves to 10.0.3.4:51820 (was 10.0.3.3:51820)" "$tmp/hub.log"
+	check "DNS: change logged" grep -qE "^INFO: endpoint changed hub=$hub interface=t-c .* from=10.0.3.3:51820 to=10.0.3.4:51820$" "$tmp/hub.log"
 	check "DNS: said only once" test "$(grep -c "DNS servers in /etc/resolv.conf unreachable" "$tmp/hub.log")" = 1
 	cp "$tmp/conf.orig" "$conf"
 	check "DNS: reload without c" reload

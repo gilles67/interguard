@@ -29,6 +29,7 @@ import (
 	"github.com/gilles67/interguard/config"
 	"github.com/gilles67/interguard/conn"
 	"github.com/gilles67/interguard/device"
+	"github.com/gilles67/interguard/iglog"
 	"github.com/gilles67/interguard/tun/tuntest"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
@@ -228,10 +229,7 @@ func TestLiveChanges(t *testing.T) {
 	hubKey, _ := config.ParseSecretKey("rjjnSCfLT/Gz6k1y+hfF1uPCh4PP66c/wcEmsYl8/P8=")
 	hubPub, _ := hubKey.PublicKey()
 
-	var (
-		mu       sync.Mutex
-		carriers []string
-	)
+	logs := &lines{}
 	cfg, err := config.Parse(strings.NewReader(`[Hub]
 PrivateKey = rjjnSCfLT/Gz6k1y+hfF1uPCh4PP66c/wcEmsYl8/P8=
 ListenPort = 51898
@@ -250,11 +248,7 @@ Address = 169.254.10.1/30
 	}
 	h, err := Start(cfg, Options{
 		Logger: device.NewLogger(device.LogLevelError, "hub: "),
-		Infof: func(format string, args ...any) {
-			mu.Lock()
-			defer mu.Unlock()
-			carriers = append(carriers, fmt.Sprintf(format, args...))
-		},
+		Log:    iglog.New(logs, iglog.LevelInfo, "test"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -351,11 +345,46 @@ Address = 169.254.10.1/30
 	check("overlay_vrf", 1300, v2i, "169.254.20.1/30", "fe80::1/64")
 	ping(t, remoteTUN, "169.254.20.1", "169.254.20.2")
 
-	mu.Lock()
-	defer mu.Unlock()
-	if len(carriers) != 2 || !strings.HasPrefix(carriers[1], "t-a: carrier up") {
+	carriers := logs.matching("carrier")
+	if len(carriers) != 2 || !strings.HasPrefix(carriers[1], "INFO: carrier up hub=test interface=t-a reason=") {
 		t.Errorf("carrier changes: %q, want down (created) then up only", carriers)
 	}
+}
+
+// lines collects log lines; it is an io.Writer for loggers.
+type lines struct {
+	mu  sync.Mutex
+	all []string
+}
+
+func (l *lines) Write(b []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.all = append(l.all, strings.TrimSuffix(string(b), "\n"))
+	return len(b), nil
+}
+
+func (l *lines) logf(prefix string) func(string, ...any) {
+	return func(format string, args ...any) { fmt.Fprintf(l, prefix+format+"\n", args...) }
+}
+
+// matching returns the lines that contain s.
+func (l *lines) matching(s string) []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []string
+	for _, line := range l.all {
+		if strings.Contains(line, s) {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+func (l *lines) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Join(l.all, "\n")
 }
 
 func loUp(t *testing.T) {
@@ -440,8 +469,7 @@ func inetChecksum(b []byte) uint16 {
 func TestStartUnresolvableEndpoint(t *testing.T) {
 	needRoot(t)
 	loUp(t)
-	var mu sync.Mutex
-	var logs []string
+	logs := &lines{}
 	cfg, err := config.Parse(strings.NewReader(`[Hub]
 PrivateKey = rjjnSCfLT/Gz6k1y+hfF1uPCh4PP66c/wcEmsYl8/P8=
 Prefix = t-
@@ -454,11 +482,7 @@ Interface = a
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := Start(cfg, Options{Logger: device.NewLogger(device.LogLevelError, "hub: "), Infof: func(f string, a ...any) {
-		mu.Lock()
-		defer mu.Unlock()
-		logs = append(logs, fmt.Sprintf(f, a...))
-	}})
+	h, err := Start(cfg, Options{Logger: device.NewLogger(device.LogLevelError, "hub: "), Log: iglog.New(logs, iglog.LevelInfo, "")})
 	if err != nil {
 		t.Fatalf("the hub did not start: %v", err)
 	}
@@ -467,11 +491,88 @@ Interface = a
 		t.Errorf("t-a not created: %v", err)
 	}
 	waitFor(t, "the resolver warning", func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return strings.Contains(strings.Join(logs, "\n"), "t-a: warning: endpoint does-not-exist.invalid:51820 does not resolve")
+		return len(logs.matching("WARNING: endpoint does not resolve, the peer has no endpoint until it does interface=t-a")) > 0
 	})
 	if get, _ := h.Device().IpcGet(); strings.Contains(get, "endpoint=") {
 		t.Errorf("the peer has an endpoint:\n%s", get)
 	}
+}
+
+// TestLogsHoldNoKeys starts a hub, reloads it and stops it with every log
+// line enabled, and looks for the test keys in the output: key material
+// must never be logged.
+func TestLogsHoldNoKeys(t *testing.T) {
+	needRoot(t)
+	loUp(t)
+	const (
+		priv = "rjjnSCfLT/Gz6k1y+hfF1uPCh4PP66c/wcEmsYl8/P8="
+		psk  = "bQqnYKmR7kavybfs3lXxtNSENtnfQGAVJEE3WZ/GyYw="
+		psk2 = "WJMXh+5R+1MoGs7NY4PzGBpohyP7ljSCnCrJAvW4aVg="
+	)
+	conf := `[Hub]
+PrivateKey = ` + priv + `
+ListenPort = 51897
+Prefix = t-
+
+[Peer]
+PublicKey = q/fHJtlDQ446VMIOXW1kulWKkJ3Q4ulH05MhdL1Bgvs=
+PresharedKey = ` + psk + `
+Endpoint = 127.0.0.1:51896
+PersistentKeepalive = 1
+Interface = a
+Address = 169.254.10.1/30
+`
+	cfg, err := config.Parse(strings.NewReader(conf), "test.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := &lines{}
+	devLog := &device.Logger{Verbosef: logs.logf("DEBUG: (test) "), Errorf: logs.logf("ERROR: (test) ")}
+	h, err := Start(cfg, Options{Name: "test", Logger: devLog, Log: iglog.New(logs, iglog.LevelDebug, "test")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1500 * time.Millisecond) // a few handshake attempts
+
+	// A reload that changes the preshared key and adds a peer.
+	cfg2, err := config.Parse(strings.NewReader(strings.Replace(conf, psk, psk2, 1)+`
+[Peer]
+PublicKey = vpLXa2CL958R9k+OOEylQxrDAE0mEfTdeDFsfHxWAyU=
+PresharedKey = `+psk+`
+Interface = b
+`), "test.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Reload(cfg2); err != nil {
+		t.Fatal(err)
+	}
+	// A failed one too (its error is logged).
+	if _, err := h.Reload(rlConfigFor(t, strings.Replace(conf, "ListenPort = 51897", "ListenPort = 51895", 1))); err == nil {
+		t.Error("ListenPort change accepted")
+	}
+	h.Close()
+	waitGone(t, "t-a")
+
+	out := logs.String()
+	if !strings.Contains(out, "reload: peer changed") || !strings.Contains(out, "DEBUG: (test)") {
+		t.Fatalf("the logs do not cover start and reload:\n%s", out)
+	}
+	for _, k := range []string{priv, psk, psk2} {
+		sk, _ := config.ParseSecretKey(k)
+		for _, form := range []string{k, hex.EncodeToString(sk[:]), strings.TrimRight(k, "=")} {
+			if strings.Contains(out, form) {
+				t.Errorf("the logs hold key material %s", form)
+			}
+		}
+	}
+}
+
+func rlConfigFor(t *testing.T, s string) *config.Config {
+	t.Helper()
+	cfg, err := config.Parse(strings.NewReader(s), "test.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
 }

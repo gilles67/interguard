@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/gilles67/interguard/config"
+	"github.com/gilles67/interguard/iglog"
 )
 
 // resolverTest drives a resolver with a fake clock, DNS and device.
@@ -36,7 +37,7 @@ type resolverTest struct {
 
 func newResolverTest(t *testing.T, wanVRF string) *resolverTest {
 	rt := &resolverTest{t: t, now: time.Unix(1_800_000_000, 0), dns: map[string]any{}, hs: map[config.Key]time.Time{}}
-	rt.r = newResolver(rt, rt.resolve, func() time.Time { return rt.now }, rt.logf, wanVRF)
+	rt.r = newResolver(rt, rt.resolve, func() time.Time { return rt.now }, iglog.New(lineWriter{rt}, iglog.LevelDebug, ""), wanVRF)
 	return rt
 }
 
@@ -78,8 +79,14 @@ func (rt *resolverTest) setEndpoint(k config.Key, ep netip.AddrPort) error {
 	return nil
 }
 
-func (rt *resolverTest) logf(format string, args ...any) {
-	rt.logs = append(rt.logs, fmt.Sprintf(format, args...))
+// lineWriter collects the resolver's log lines.
+type lineWriter struct{ rt *resolverTest }
+
+func (w lineWriter) Write(b []byte) (int, error) {
+	w.rt.mu.Lock()
+	defer w.rt.mu.Unlock()
+	w.rt.logs = append(w.rt.logs, strings.TrimSuffix(string(b), "\n"))
+	return len(b), nil
 }
 
 // at moves the clock to start + d and ticks.
@@ -137,7 +144,7 @@ func TestResolverBackoff(t *testing.T) {
 	rt := newResolverTest(t, "")
 	rt.sync(resHub + resParis + resLyon) // lyon's literal address is never resolved
 	rt.at(0)
-	rt.expect("startup", 1, 0, "w1-paris: warning: endpoint paris.example:51820 does not resolve", "retrying in 5s")
+	rt.expect("startup", 1, 0, "WARNING: endpoint does not resolve, the peer has no endpoint until it does interface=w1-paris peer=q/fHJtlD endpoint=paris.example:51820 error=", "retry_in=5s")
 	rt.at(4 * time.Second)
 	rt.expect("before the retry", 0, 0)
 	// 5 s, doubling, capped at 2 min.
@@ -146,14 +153,14 @@ func TestResolverBackoff(t *testing.T) {
 		at += retry * time.Second
 		rt.at(at)
 		next := min(2*retry, 120) * time.Second
-		rt.expect(fmt.Sprintf("retry after %ds", retry), 1, 0, fmt.Sprintf("retrying in %v", next))
+		rt.expect(fmt.Sprintf("retry after %ds", retry), 1, 0, fmt.Sprintf("retry_in=%v", next))
 	}
 
 	// It resolves: set at the next attempt, then checked every 30 s.
 	rt.dns["paris.example:51820"] = "203.0.113.10:51820"
 	at += 2 * time.Minute
 	rt.at(at)
-	rt.expect("resolved", 1, 1, "w1-paris: endpoint paris.example:51820 resolved to 203.0.113.10:51820")
+	rt.expect("resolved", 1, 1, "INFO: endpoint resolved interface=w1-paris peer=q/fHJtlD endpoint=paris.example:51820 to=203.0.113.10:51820")
 	rt.at(at + 29*time.Second)
 	rt.expect("before the recheck", 0, 0)
 }
@@ -163,7 +170,7 @@ func TestResolverRecheck(t *testing.T) {
 	rt.dns["paris.example:51820"] = "203.0.113.10:51820"
 	rt.sync(resHub + resParis)
 	rt.at(0)
-	rt.expect("startup", 1, 1, "resolved to 203.0.113.10:51820")
+	rt.expect("startup", 1, 1, "endpoint resolved", "to=203.0.113.10:51820")
 
 	// Never a handshake: resolved again every 30 s; same address, no change.
 	rt.at(30 * time.Second)
@@ -178,7 +185,7 @@ func TestResolverRecheck(t *testing.T) {
 	rt.at(90 * time.Second)
 	rt.expect("still recent (80 s)", 0, 0)
 	rt.at(180 * time.Second) // handshake 140 s old
-	rt.expect("stale handshake: address changed", 1, 1, "w1-paris: endpoint paris.example:51820 now resolves to 203.0.113.99:51820 (was 203.0.113.10:51820): endpoint updated")
+	rt.expect("stale handshake: address changed", 1, 1, "INFO: endpoint changed interface=w1-paris peer=q/fHJtlD endpoint=paris.example:51820 from=203.0.113.10:51820 to=203.0.113.99:51820")
 	if _, sets, _ := rt.take(); len(sets) != 0 {
 		t.Errorf("sets: %q", sets)
 	}
@@ -186,7 +193,7 @@ func TestResolverRecheck(t *testing.T) {
 	// The name stops resolving: the endpoint is kept, logged once.
 	delete(rt.dns, "paris.example:51820")
 	rt.at(210 * time.Second)
-	rt.expect("no longer resolves", 1, 0, "does not resolve any more", "keeping 203.0.113.99:51820")
+	rt.expect("no longer resolves", 1, 0, "WARNING: endpoint does not resolve any more, keeping the last address interface=w1-paris", "address=203.0.113.99:51820")
 	rt.at(240 * time.Second)
 	rt.expect("still failing: logged once", 1, 0)
 	rt.dns["paris.example:51820"] = "203.0.113.99:51820"
@@ -200,7 +207,7 @@ func TestResolverSync(t *testing.T) {
 	rt.dns["paris2.example:51820"] = "203.0.113.20:51820"
 	rt.sync(resHub + resParis)
 	rt.at(0)
-	rt.expect("startup", 1, 1, "resolved to 203.0.113.10:51820")
+	rt.expect("startup", 1, 1, "endpoint resolved", "to=203.0.113.10:51820")
 
 	// Same Endpoint line: the state is kept (next check in 30 s).
 	rt.sync(resHub + resParis + resLyon)
@@ -210,12 +217,12 @@ func TestResolverSync(t *testing.T) {
 	// Endpoint line changed: reset, resolved at once.
 	rt.sync(resHub + strings.Replace(resParis, "paris.example", "paris2.example", 1))
 	rt.at(2 * time.Second)
-	rt.expect("reload, new name", 1, 1, "paris2.example:51820 resolved to 203.0.113.20:51820")
+	rt.expect("reload, new name", 1, 1, "endpoint=paris2.example:51820 to=203.0.113.20:51820")
 
 	// Recreated peer (fresh): it has no endpoint, so resolved again.
 	rt.sync(resHub+strings.Replace(resParis, "paris.example", "paris2.example", 1), "q/fHJtlDQ446VMIOXW1kulWKkJ3Q4ulH05MhdL1Bgvs=")
 	rt.at(3 * time.Second)
-	rt.expect("recreated", 1, 1, "resolved to 203.0.113.20:51820")
+	rt.expect("recreated", 1, 1, "to=203.0.113.20:51820")
 
 	// Literal address or removed: no longer resolved.
 	rt.sync(resHub + strings.Replace(resParis, "paris.example:51820", "203.0.113.30:51820", 1))
@@ -240,7 +247,7 @@ func TestResolverStaleResult(t *testing.T) {
 	rt.at(0)
 	rt.expect("stale", 1, 0)
 	rt.at(time.Second)
-	rt.expect("new name", 1, 1, "paris2.example:51820 resolved to 203.0.113.20:51820")
+	rt.expect("new name", 1, 1, "endpoint=paris2.example:51820 to=203.0.113.20:51820")
 }
 
 func TestResolverSetEndpointError(t *testing.T) {
@@ -249,11 +256,11 @@ func TestResolverSetEndpointError(t *testing.T) {
 	rt.setErr = errors.New("peer gone")
 	rt.sync(resHub + resParis)
 	rt.at(0)
-	rt.expect("set fails", 1, 0, "w1-paris: warning: unable to set endpoint 203.0.113.10:51820 (paris.example:51820): peer gone")
+	rt.expect("set fails", 1, 0, "WARNING: unable to set the endpoint interface=w1-paris peer=q/fHJtlD endpoint=paris.example:51820 to=203.0.113.10:51820 error=\"peer gone\"")
 	// Not recorded as set: tried again at the next check.
 	rt.setErr = nil
 	rt.at(30 * time.Second)
-	rt.expect("set again", 1, 1, "resolved to 203.0.113.10:51820")
+	rt.expect("set again", 1, 1, "endpoint resolved", "to=203.0.113.10:51820")
 }
 
 func TestResolverDNSUnreachable(t *testing.T) {
@@ -269,7 +276,7 @@ func TestResolverDNSUnreachable(t *testing.T) {
 	}
 	rt.dns["paris.example:51820"] = timeout
 	rt.at(5 * time.Second)
-	rt.expect("second failure", 1, 0, "warning: DNS servers in /etc/resolv.conf unreachable from VRF vrf-wan1", "127.0.0.53", "docs/multi-wan.md")
+	rt.expect("second failure", 1, 0, "WARNING: DNS servers in /etc/resolv.conf unreachable from VRF vrf-wan1 error=", "127.0.0.53", "docs/multi-wan.md")
 	rt.at(15 * time.Second)
 	if _, _, logs := rt.take(); strings.Contains(strings.Join(logs, "\n"), "DNS servers") {
 		t.Errorf("said twice: %q", logs)

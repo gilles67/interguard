@@ -13,6 +13,7 @@ import (
 
 	"github.com/gilles67/interguard/config"
 	"github.com/gilles67/interguard/device"
+	"github.com/gilles67/interguard/iglog"
 	"github.com/gilles67/interguard/tun"
 )
 
@@ -22,7 +23,7 @@ func checkFreeNames(cfg *config.Config) error { return nil }
 
 type linkManager struct{}
 
-func newLinkManager(func(string, ...any)) device.InterfaceManager { return linkManager{} }
+func newLinkManager(*iglog.Logger) device.InterfaceManager { return linkManager{} }
 
 func (linkManager) CreateTUN(*device.Peer, string, int) (tun.Device, error) { return nil, errNotLinux }
 func (linkManager) ConfigureLink(string, device.LinkConfig, device.LinkConfig) error {

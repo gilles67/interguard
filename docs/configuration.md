@@ -268,7 +268,7 @@ Each peer interface has carrier only while its tunnel works, so the kernel repor
   when nothing was received from the peer for `DeadTimeout`, or when the hub stops.
 
 Every change is logged with the interface name and the reason, for example
-`w1-paris: carrier down (nothing received for 1m20s)`. The state is checked every second.
+`INFO: carrier down hub=wan1 interface=w1-paris reason="nothing received for 1m20s"`. The state is checked every second.
 
 Only packets *from* the peer prove that it is alive: WireGuard keepalives get no answer.
 So the **remote** side must send keepalives: set `PersistentKeepalive` on both sides, to the

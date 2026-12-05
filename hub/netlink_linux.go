@@ -16,6 +16,7 @@ import (
 
 	"github.com/gilles67/interguard/config"
 	"github.com/gilles67/interguard/device"
+	"github.com/gilles67/interguard/iglog"
 	"github.com/gilles67/interguard/tun"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
@@ -53,11 +54,11 @@ func checkFreeNames(cfg *config.Config) error {
 // linkManager is the device's InterfaceManager on Linux: TUNs, and netlink
 // for their MTU, VRF, addresses and link state.
 type linkManager struct {
-	infof func(format string, args ...any) // carrier changes
+	log *iglog.Logger // carrier changes
 }
 
-func newLinkManager(infof func(string, ...any)) device.InterfaceManager {
-	return &linkManager{infof: infof}
+func newLinkManager(log *iglog.Logger) device.InterfaceManager {
+	return &linkManager{log: log}
 }
 
 // CreateTUN refuses a taken name, then creates the TUN and reports its
@@ -77,7 +78,7 @@ func (m *linkManager) CreateTUN(peer *device.Peer, name string, mtu int) (tun.De
 		if up {
 			state = "up"
 		}
-		m.infof("%s: carrier %s (%s)", name, state, reason)
+		m.log.Info("carrier "+state, "interface", name, "reason", reason)
 	})
 	t, err := tun.CreateTUN(name, mtu)
 	if err != nil {

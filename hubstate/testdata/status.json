@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "time": "2025-11-30T22:00:12Z",
+  "hubs": [
+    {
+      "name": "wan1",
+      "pid": 4242,
+      "wan_vrf": "vrf-wan1",
+      "public_key": "nBqa9pQZoo82OOXB8+0ZayeIEdcrgbJ1StyINQrVNT8=",
+      "listen_port": 51820,
+      "fwmark": 16,
+      "prefix": "w1-",
+      "overlay_vrf": "vrf-core",
+      "peers": [
+        {
+          "public_key": "0hiBD+5/b2bo+rXTT9i+zBJO43z9f+kps7/YxmICPW4=",
+          "has_preshared_key": false,
+          "interface": null,
+          "endpoint": null,
+          "last_handshake": null,
+          "last_handshake_seconds_ago": null,
+          "rx_bytes": 0,
+          "tx_bytes": 0,
+          "persistent_keepalive_seconds": 0,
+          "dead_timeout_seconds": null,
+          "carrier": null,
+          "carrier_reason": null,
+          "mtu": null,
+          "addresses": null,
+          "vrf": null,
+          "vrf_inherited": null
+        },
+        {
+          "public_key": "vpLXa2CL958R9k+OOEylQxrDAE0mEfTdeDFsfHxWAyU=",
+          "has_preshared_key": false,
+          "interface": "w1-lyon",
+          "endpoint": "198.51.100.20:51820",
+          "last_handshake": null,
+          "last_handshake_seconds_ago": null,
+          "rx_bytes": 0,
+          "tx_bytes": 0,
+          "persistent_keepalive_seconds": 25,
+          "dead_timeout_seconds": 80,
+          "carrier": "down",
+          "carrier_reason": "nothing received for 1m20s",
+          "mtu": 1420,
+          "addresses": [
+            "10.255.1.2/31",
+            "fe80::1/64"
+          ],
+          "vrf": "vrf-partner",
+          "vrf_inherited": false
+        },
+        {
+          "public_key": "q/fHJtlDQ446VMIOXW1kulWKkJ3Q4ulH05MhdL1Bgvs=",
+          "has_preshared_key": true,
+          "interface": "w1-paris",
+          "endpoint": "203.0.113.10:51820",
+          "last_handshake": "2025-11-30T22:00:00Z",
+          "last_handshake_seconds_ago": 12,
+          "rx_bytes": 1258291,
+          "tx_bytes": 3584,
+          "persistent_keepalive_seconds": 25,
+          "dead_timeout_seconds": 80,
+          "carrier": "up",
+          "carrier_reason": "handshake completed",
+          "mtu": 1380,
+          "addresses": [
+            "10.255.1.0/31"
+          ],
+          "vrf": "vrf-core",
+          "vrf_inherited": true
+        }
+      ]
+    }
+  ]
+}

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/gilles67/interguard/config"
+	"github.com/gilles67/interguard/iglog"
 )
 
 const (
@@ -49,7 +50,7 @@ type resolver struct {
 	now     func() time.Time
 	resolve resolveFunc
 	dev     endpointDevice
-	logf    func(format string, args ...any)
+	log     *iglog.Logger
 	wanVRF  string // for the DNS message; empty: default VRF
 
 	mu          sync.Mutex
@@ -72,9 +73,9 @@ type resolveEntry struct {
 	gen     uint64         // changes on reset, to drop results of older lookups
 }
 
-func newResolver(dev endpointDevice, resolve resolveFunc, now func() time.Time, logf func(string, ...any), wanVRF string) *resolver {
+func newResolver(dev endpointDevice, resolve resolveFunc, now func() time.Time, log *iglog.Logger, wanVRF string) *resolver {
 	return &resolver{
-		now: now, resolve: resolve, dev: dev, logf: logf, wanVRF: wanVRF,
+		now: now, resolve: resolve, dev: dev, log: log, wanVRF: wanVRF,
 		peers: map[config.Key]*resolveEntry{},
 		kick:  make(chan struct{}, 1),
 	}
@@ -174,7 +175,7 @@ func (r *resolver) tick() {
 	if needHandshakes {
 		var err error
 		if hs, err = r.dev.handshakes(); err != nil {
-			r.logf("warning: unable to read the peers' handshakes: %v", err)
+			r.log.Warn("unable to read the peers' handshakes", "error", err)
 		}
 	}
 	var wg sync.WaitGroup
@@ -220,14 +221,15 @@ func (r *resolver) apply(key config.Key, e *resolveEntry, j *job, now time.Time)
 				e.retry = min(2*e.retry, resolveRetryMax)
 			}
 			e.next = now.Add(e.retry)
-			r.logf("%s: warning: endpoint %s does not resolve (%v): the peer has no endpoint until it does; retrying in %v",
-				e.name, e.host, j.err, e.retry)
+			r.log.Warn("endpoint does not resolve, the peer has no endpoint until it does", "interface", e.name,
+				"peer", iglog.ShortKey(key.String()), "endpoint", e.host, "error", j.err, "retry_in", e.retry)
 			return
 		}
 		e.next = now.Add(resolveRecheck)
 		if !e.failing {
 			e.failing = true
-			r.logf("%s: warning: endpoint %s does not resolve any more (%v): keeping %v", e.name, e.host, j.err, e.addr)
+			r.log.Warn("endpoint does not resolve any more, keeping the last address", "interface", e.name,
+				"peer", iglog.ShortKey(key.String()), "endpoint", e.host, "error", j.err, "address", e.addr)
 		}
 		return
 	}
@@ -237,13 +239,16 @@ func (r *resolver) apply(key config.Key, e *resolveEntry, j *job, now time.Time)
 		return
 	}
 	if err := r.dev.setEndpoint(key, j.addr); err != nil {
-		r.logf("%s: warning: unable to set endpoint %v (%s): %v", e.name, j.addr, e.host, err)
+		r.log.Warn("unable to set the endpoint", "interface", e.name, "peer", iglog.ShortKey(key.String()),
+			"endpoint", e.host, "to", j.addr, "error", err)
 		return
 	}
 	if e.addr.IsValid() {
-		r.logf("%s: endpoint %s now resolves to %v (was %v): endpoint updated", e.name, e.host, j.addr, e.addr)
+		r.log.Info("endpoint changed", "interface", e.name, "peer", iglog.ShortKey(key.String()),
+			"endpoint", e.host, "from", e.addr, "to", j.addr)
 	} else {
-		r.logf("%s: endpoint %s resolved to %v", e.name, e.host, j.addr)
+		r.log.Info("endpoint resolved", "interface", e.name, "peer", iglog.ShortKey(key.String()),
+			"endpoint", e.host, "to", j.addr)
 	}
 	e.addr = j.addr
 }
@@ -265,9 +270,9 @@ func (r *resolver) noteDNS(err error) {
 	if r.wanVRF != "" {
 		where = "VRF " + r.wanVRF
 	}
-	r.logf("warning: DNS servers in /etc/resolv.conf unreachable from %s (%v). The hub's DNS queries go through "+
-		"its WAN VRF: a resolver on 127.0.0.53 (systemd-resolved) or only reachable from another VRF does not answer. "+
-		"Use a resolver reachable in each WAN VRF, or IP endpoints (see docs/multi-wan.md)", where, err)
+	r.log.Warn("DNS servers in /etc/resolv.conf unreachable from "+where, "error", err,
+		"hint", "the hub's DNS queries go through its WAN VRF: a resolver on 127.0.0.53 (systemd-resolved) or only "+
+			"reachable from another VRF does not answer; use a resolver reachable in each WAN VRF, or IP endpoints (docs/multi-wan.md)")
 }
 
 // dnsUnreachable reports whether a lookup failed because no DNS server could

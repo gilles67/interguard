@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/gilles67/interguard/config"
+	"github.com/gilles67/interguard/iglog"
 )
 
 // peerState is what a reload compares for one peer: from a config file, or
@@ -189,13 +190,15 @@ const (
 
 // action is one step of a reload, applied as one UAPI transaction.
 type action struct {
-	kind    actionKind
-	key     config.Key // the peer added, for actAdd
-	desc    string     // what it does, for the log
-	uapi    string     // set=1 lines, without the final blank line
-	removes string     // interface name it deletes, if any
-	creates string     // interface name it creates, if any
-	vrfs    []string
+	kind     actionKind
+	key      config.Key // the peer added, for actAdd
+	msg      string     // what it does, for the log
+	kv       []any      // the log line's key=value pairs
+	recreate bool       // half of an interface recreation
+	uapi     string     // set=1 lines, without the final blank line
+	removes  string     // interface name it deletes, if any
+	creates  string     // interface name it creates, if any
+	vrfs     []string
 }
 
 // reloadPlan is what a reload does, in order.
@@ -261,15 +264,11 @@ func planReload(old, new *config.Config, run *runningState) *reloadPlan {
 			continue
 		}
 		rs := run.peers[k]
-		what := "peer " + k.String()
-		if rs.name != "" {
-			what = prefix + rs.name
-		}
 		why := "removed from the config file"
 		if oldPeers[k] == nil {
 			why = "added outside the config file"
 		}
-		removes = append(removes, removeAction(k, prefix, rs, fmt.Sprintf("%s: removed (%s)", what, why)))
+		removes = append(removes, removeAction(k, prefix, rs, "peer removed", "reason", why))
 	}
 
 	for i := range new.Peers {
@@ -278,25 +277,26 @@ func planReload(old, new *config.Config, run *runningState) *reloadPlan {
 		rs, isRunning := run.peers[p.PublicKey]
 		op := oldPeers[p.PublicKey]
 		if !isRunning {
-			desc := p.Name + ": added"
+			var why []any
 			if op != nil {
-				desc += " (it had been removed outside the config file)"
+				why = []any{"reason", "removed outside the config file"}
 			}
-			adds = append(adds, addAction(p, desc))
+			adds = append(adds, addAction(p, "peer added", why...))
 			continue
 		}
 		if rs.name != want.name {
-			old := "no interface"
+			from := "none"
 			if rs.name != "" {
-				old = "was " + prefix + rs.name
+				from = prefix + rs.name
 			}
-			removes = append(removes, removeAction(p.PublicKey, prefix, rs,
-				fmt.Sprintf("%s: interface recreated (%s), removing the peer", prefix+rs.name, old)))
-			adds = append(adds, addAction(p, fmt.Sprintf("%s: interface recreated (%s), adding the peer", p.Name, old)))
+			rm := removeAction(p.PublicKey, prefix, rs, "interface recreated, peer removed", "from", from, "to", p.Name)
+			add := addAction(p, "interface recreated, peer added", "from", from, "to", p.Name)
+			rm.recreate, add.recreate = true, true
+			removes, adds = append(removes, rm), append(adds, add)
 			continue
 		}
 
-		var lines, changed, restored []string
+		var lines, changed, restored, notes []string
 		field := func(name string, inFile bool, kv ...string) {
 			for i := 0; i < len(kv); i += 2 {
 				lines = append(lines, kv[i]+"="+kv[i+1])
@@ -313,12 +313,14 @@ func planReload(old, new *config.Config, run *runningState) *reloadPlan {
 		if op == nil || op.Endpoint != p.Endpoint {
 			switch {
 			case isHostEndpoint(p.Endpoint):
-				changed = append(changed, "Endpoint (resolved next)")
+				changed = append(changed, "Endpoint")
+				notes = append(notes, "Endpoint resolved after the reload")
 			case p.Endpoint != "":
 				field("Endpoint", true, "endpoint", p.Endpoint)
 			case op != nil:
 				// UAPI cannot clear an endpoint: the peer keeps the last one.
-				changed = append(changed, "Endpoint (removed: the last endpoint is kept until a restart)")
+				changed = append(changed, "Endpoint")
+				notes = append(notes, "Endpoint removed: the last endpoint is kept until a restart")
 			}
 		}
 		if rs.psk != want.psk {
@@ -350,14 +352,17 @@ func planReload(old, new *config.Config, run *runningState) *reloadPlan {
 			plan.untouched++
 			continue
 		}
-		var parts []string
+		kv := []any{"interface", p.Name, "peer", iglog.ShortKey(p.PublicKey.String())}
 		if len(changed) > 0 {
-			parts = append(parts, "changed "+strings.Join(changed, ", "))
+			kv = append(kv, "changed", strings.Join(changed, ", "))
 		}
 		if len(restored) > 0 {
-			parts = append(parts, "restored "+strings.Join(restored, ", ")+" (changed outside the config file)")
+			kv = append(kv, "restored", strings.Join(restored, ", "), "reason", "changed outside the config file")
 		}
-		a := action{kind: actChange, desc: p.Name + ": " + strings.Join(parts, "; ")}
+		if len(notes) > 0 {
+			kv = append(kv, "note", strings.Join(notes, "; "))
+		}
+		a := action{kind: actChange, msg: "peer changed", kv: kv}
 		if len(lines) > 0 {
 			a.uapi = "public_key=" + hex.EncodeToString(p.PublicKey[:]) + "\n" + strings.Join(lines, "\n") + "\n"
 			if want.vrf != "" && want.vrf != "off" {
@@ -375,14 +380,12 @@ func planReload(old, new *config.Config, run *runningState) *reloadPlan {
 	}
 	var devAction []action
 	if len(dev) > 0 {
-		devAction = append(devAction, action{kind: actDevice, desc: fmt.Sprintf("FwMark changed to %d", new.Hub.FwMark), uapi: strings.Join(dev, "\n") + "\n"})
+		devAction = append(devAction, action{kind: actDevice, msg: "FwMark changed",
+			kv: []any{"from", run.fwmark, "to", new.Hub.FwMark}, uapi: strings.Join(dev, "\n") + "\n"})
 	}
 	if run.overlayVRF != new.Hub.OverlayVRF {
-		desc := "OverlayVRF changed to " + new.Hub.OverlayVRF
-		if new.Hub.OverlayVRF == "" {
-			desc = "OverlayVRF removed"
-		}
-		a := action{kind: actDevice, desc: desc + ": interfaces that inherit it move", uapi: "overlay_vrf=" + new.Hub.OverlayVRF + "\n"}
+		a := action{kind: actDevice, msg: "OverlayVRF changed, inherited interfaces move",
+			kv: []any{"from", orNone(run.overlayVRF), "to", orNone(new.Hub.OverlayVRF)}, uapi: "overlay_vrf=" + new.Hub.OverlayVRF + "\n"}
 		if new.Hub.OverlayVRF != "" {
 			a.vrfs = []string{new.Hub.OverlayVRF}
 		}
@@ -393,18 +396,24 @@ func planReload(old, new *config.Config, run *runningState) *reloadPlan {
 	return plan
 }
 
-func removeAction(k config.Key, prefix string, rs peerState, desc string) action {
-	a := action{kind: actRemove, desc: desc, uapi: "public_key=" + hex.EncodeToString(k[:]) + "\nremove=true\n"}
+func removeAction(k config.Key, prefix string, rs peerState, msg string, kv ...any) action {
+	var iface any // left out for a peer without interface
+	if rs.name != "" {
+		iface = prefix + rs.name
+	}
+	a := action{kind: actRemove, msg: msg, kv: append([]any{"interface", iface, "peer", iglog.ShortKey(k.String())}, kv...),
+		uapi: "public_key=" + hex.EncodeToString(k[:]) + "\nremove=true\n"}
 	if rs.name != "" {
 		a.removes = prefix + rs.name
 	}
 	return a
 }
 
-func addAction(p *config.Peer, desc string) action {
+func addAction(p *config.Peer, msg string, kv ...any) action {
 	var b strings.Builder
 	writePeer(&b, p)
-	a := action{kind: actAdd, key: p.PublicKey, desc: desc, uapi: b.String(), creates: p.Name}
+	a := action{kind: actAdd, key: p.PublicKey, msg: msg, kv: append([]any{"interface", p.Name, "peer", iglog.ShortKey(p.PublicKey.String())}, kv...),
+		uapi: b.String(), creates: p.Name}
 	if !p.VRFInherited && p.VRF != "" {
 		a.vrfs = []string{p.VRF}
 	}
@@ -419,11 +428,11 @@ func (p *reloadPlan) summary() string {
 	var added, removed, changed, recreated, device int
 	for _, a := range p.actions {
 		switch {
-		case a.kind == actRemove && strings.Contains(a.desc, "interface recreated"):
+		case a.kind == actRemove && a.recreate:
 			recreated++
 		case a.kind == actRemove:
 			removed++
-		case a.kind == actAdd && strings.Contains(a.desc, "interface recreated"):
+		case a.kind == actAdd && a.recreate:
 		case a.kind == actAdd:
 			added++
 		case a.kind == actChange:
@@ -442,6 +451,16 @@ func (p *reloadPlan) summary() string {
 		}
 	}
 	return fmt.Sprintf("%s; %s untouched", strings.Join(parts, ", "), peers(p.untouched))
+}
+
+// String is the action as logged, without the level.
+func (a action) String() string { return iglog.Format(a.msg, a.kv...) }
+
+func orNone(s string) string {
+	if s == "" {
+		return "none"
+	}
+	return s
 }
 
 func peers(n int) string {

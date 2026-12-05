@@ -65,7 +65,7 @@ Landed so far:
 - `main.go`: `interguard [-f] HUB-NAME` runs the hub from `/etc/interguard/HUB-NAME.conf`.
 
 - `device/peer_carrier.go`: carrier of each peer TUN (`TUNSETCARRIER`, `tun/carrier_linux.go`)
-  follows the session and `DeadTimeout`; changes are logged as `INFO:` lines. UAPI get adds
+  follows the session and `DeadTimeout`; changes are logged as `INFO: carrier up|down` lines. UAPI get adds
   `interface_name`, `carrier`, `carrier_reason`.
 - `interguard status [HUB-NAME...]` (`status.go`): per-peer state from the UAPI socket, and
   each hub's WAN VRF (`vrfident.go`, from the hub process's cgroup).
@@ -95,6 +95,15 @@ Landed so far:
   goroutine per hub; backoff 5 s to 2 min, then a check every 30 s while the last handshake
   is older than 135 s); a state machine ticked with an injectable clock and resolver.
   `writePeer` and `planReload` only write literal endpoints. DNS goes through the WAN VRF.
+
+- `hubstate/`: reads a hub's state from its UAPI socket (`get=1`) into Go structs, dropping
+  private and preshared keys while parsing; `hubstate.JSON` is the documented JSON
+  (`schema: 1`, golden test in `hubstate/testdata/`). `interguard status [--json]` uses it;
+  `igctl show` and the metrics will too. WAN VRF and PID of a hub: `hubstate/vrf.go`.
+- `iglog/`: InterGuard's own log lines, `LEVEL: message key=value` with stable keys (`hub`,
+  `interface`, `peer` = 8 base64 characters, `reason`, `error`, `from`, `to`). Use it for
+  every new message outside `device/`; never log key material
+  (`TestLogsHoldNoKeys`). Lines of the inherited wireguard-go code keep their format.
 
 Not done yet: `igctl`. Next steps up to 1.0.0 are in
 [`docs/roadmap.md`](docs/roadmap.md).

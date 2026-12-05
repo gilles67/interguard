@@ -170,11 +170,11 @@ and BGP session.
 
 ```
 $ systemctl reload interguard@wan1
-$ journalctl -u interguard@wan1 -n 5
-INFO: (wan1) ... reload: reading /etc/interguard/wan1.conf
-INFO: (wan1) ... reload: w1-lyon: changed Address, MTU
-INFO: (wan1) ... reload: w1-nice: added
-INFO: (wan1) ... reload: done: 1 added, 1 changed; 4 peers untouched
+$ journalctl -u interguard@wan1 -n 4 -o cat
+INFO: reload: reading the config file hub=wan1 file=/etc/interguard/wan1.conf
+INFO: reload: peer changed hub=wan1 interface=w1-lyon peer=vpLXa2CL changed="Address, MTU"
+INFO: reload: peer added hub=wan1 interface=w1-nice peer=0hiBD+5/
+INFO: reload: done hub=wan1 summary="1 added, 1 changed; 4 peers untouched"
 ```
 
 The hub compares the new file with the one it runs and changes only what differs:
@@ -215,7 +215,7 @@ again: the next reload compares with what runs, so it only does what is still mi
 
 The file always wins. A setting changed live through UAPI (or later `igctl`) and not in the
 file is brought back to the file at the next reload, and the journal says so
-(`restored MTU (changed outside the config file)`). One exception: an `Endpoint` is only
+(`restored=MTU reason="changed outside the config file"`). One exception: an `Endpoint` is only
 changed when its line changed in the file, since a peer that roams has a new endpoint
 without anything being wrong. A removed `Endpoint` line cannot be undone live: the hub keeps
 the last endpoint until a restart.
@@ -233,24 +233,62 @@ journalctl -u interguard@wan1 -b           # since the last boot
 journalctl -u 'interguard@*' --since -1h   # every hub, last hour
 ```
 
-By default it logs errors and one `INFO:` line for each interface that goes up or down,
-with the reason:
+InterGuard's own lines are `LEVEL: message key=value ...`, with stable keys, so that they
+can be filtered:
 
 ```
-INFO: (wan1) 2026/12/01 10:00:00 UDP port 51820 in WAN VRF vrf-wan1
-INFO: (wan1) 2026/12/01 10:00:00 w1-paris: carrier down (waiting for a handshake)
-INFO: (wan1) 2026/12/01 10:00:02 w1-paris: carrier up (handshake completed)
-INFO: (wan1) 2026/12/01 11:30:15 w1-paris: carrier down (nothing received for 1m20s)
+INFO: starting hub=wan1 version=0.2.0 config=/etc/interguard/wan1.conf
+INFO: carrier down hub=wan1 interface=w1-paris reason="waiting for a handshake"
+INFO: hub started hub=wan1 interfaces=2 port=51820 wan_vrf=vrf-wan1
+INFO: carrier up hub=wan1 interface=w1-paris reason="handshake completed"
+INFO: carrier down hub=wan1 interface=w1-paris reason="nothing received for 1m20s"
+INFO: reload: peer changed hub=wan1 interface=w1-lyon peer=vpLXa2CL changed="Address, MTU"
+WARNING: endpoint does not resolve, the peer has no endpoint until it does hub=wan1 interface=w1-nice peer=0hiBD+5/ endpoint=vpn.nice.example.com:51820 error="..." retry_in=5s
+ERROR: reload failed, the hub keeps running hub=wan1 error="ListenPort changed: restart the hub (systemctl restart interguard@wan1)"
 ```
 
-For details on handshakes and keepalives, add `LOG_LEVEL=verbose` to
-`/etc/interguard/wan1.env` and restart the hub. Remove it afterwards: it is talkative.
+| Key | Value |
+| --- | --- |
+| `hub` | the hub (`wan1`); on every line |
+| `interface` | a peer interface (`w1-paris`) |
+| `peer` | a peer's public key, its first 8 base64 characters |
+| `reason` | why (carrier changes, removals, restored settings) |
+| `error` | what failed |
+| `from`, `to` | the old and new value of a change (endpoint, `OverlayVRF`, recreated interface) |
+
+Other keys name what they hold (`endpoint`, `file`, `changed`, `summary`...). Values with
+spaces are quoted. Keys are never removed or renamed within 1.x; new ones may appear. Key
+material (private and preshared keys) is never logged.
+
+```sh
+journalctl -u interguard@wan1 -g 'interface=w1-paris'        # one interface
+journalctl -u interguard@wan1 -g '^(WARNING|ERROR):'         # problems only
+journalctl -u interguard@wan1 -g 'carrier (up|down)'         # carrier changes
+journalctl -u 'interguard@*' -g 'peer=q/fHJtlD' --since today # one peer, every hub
+```
+
+`-g` takes a regular expression: escape a `+` in a peer key (`-g 'peer=0hiBD\+5/'`).
+
+Lines from the code inherited from wireguard-go keep their own format,
+`ERROR: (wan1) 2026/12/01 10:00:00 peer(q/fH…Bgvs) - ...` (and `DEBUG:` lines with
+`LOG_LEVEL=verbose`).
+
+`LOG_LEVEL`, in `/etc/interguard/wan1.env` (restart the hub to apply):
+
+| `LOG_LEVEL` | InterGuard lines | wireguard-go lines |
+| --- | --- | --- |
+| unset or `error` (default) | `ERROR`, `WARNING`, `INFO` | `ERROR` |
+| `verbose` or `debug` | all, with `DEBUG` | all, with `DEBUG` (every handshake and keepalive) |
+| `silent` | none | none |
+
+`verbose` is talkative: remove it once done.
 
 ## Status
 
 ```sh
 interguard status            # every running hub
 interguard status wan1       # one hub
+interguard status --json     # the same, as JSON
 ```
 
 ```
@@ -272,6 +310,66 @@ Other views of the same hub:
 wg show wan1                 # keys, endpoints, handshakes, transfer (wireguard-tools)
 ip -br link show | grep w1-  # LOWER_UP: carrier; NO-CARRIER: tunnel down
 ```
+
+### JSON
+
+`interguard status --json [HUB...]` prints one JSON document, for scripts and monitoring.
+It is an API from 1.0.0 on: within 1.x, fields are only added. `schema` changes if a field
+is ever removed or changes meaning.
+
+```json
+{
+  "schema": 1,
+  "time": "2026-12-01T10:00:12Z",
+  "hubs": [
+    {
+      "name": "wan1",
+      "pid": 4242,
+      "wan_vrf": "vrf-wan1",
+      "public_key": "nBqa9pQZoo82OOXB8+0ZayeIEdcrgbJ1StyINQrVNT8=",
+      "listen_port": 51820,
+      "fwmark": null,
+      "prefix": "w1-",
+      "overlay_vrf": "vrf-core",
+      "peers": [
+        {
+          "public_key": "q/fHJtlDQ446VMIOXW1kulWKkJ3Q4ulH05MhdL1Bgvs=",
+          "has_preshared_key": true,
+          "interface": "w1-paris",
+          "endpoint": "203.0.113.10:51820",
+          "last_handshake": "2026-12-01T10:00:00Z",
+          "last_handshake_seconds_ago": 12,
+          "rx_bytes": 1258291,
+          "tx_bytes": 3584,
+          "persistent_keepalive_seconds": 25,
+          "dead_timeout_seconds": 80,
+          "carrier": "up",
+          "carrier_reason": "handshake completed",
+          "mtu": 1380,
+          "addresses": ["10.255.1.0/31"],
+          "vrf": "vrf-core",
+          "vrf_inherited": true
+        }
+      ]
+    }
+  ]
+}
+```
+
+- Names are snake_case, times RFC 3339 in UTC (with a `_seconds_ago` field computed at
+  `time`), byte counts integers.
+- A value that is absent or off is `null`, never a missing field: `fwmark`, `prefix`,
+  `overlay_vrf`, `vrf` when none; `wan_vrf` in the default VRF (or when unknown); `pid`
+  when unknown; `endpoint` and `last_handshake` before the first one.
+  `persistent_keepalive_seconds` is `0` when off, `dead_timeout_seconds` `0` when off.
+- A peer without an interface of its own (not created by the hub) has `null` for
+  `interface`, `carrier`, `mtu`, `addresses`, `vrf`, `vrf_inherited` and
+  `dead_timeout_seconds`.
+- `vrf` is the VRF the interface is in; `vrf_inherited` says whether it follows
+  `overlay_vrf`.
+- No key material: only public keys, and `has_preshared_key`.
+- Hubs that cannot be read are reported on stderr and left out; the exit status is then
+  1, as without `--json`. With no hub running, `hubs` is empty.
 
 ## Anti-spoofing
 
