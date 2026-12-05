@@ -19,8 +19,8 @@ jobs:
   integration:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod # the version the module declares
       - name: Kernel modules
@@ -31,7 +31,7 @@ jobs:
   netns-and-bgp:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -41,7 +41,7 @@ jobs:
           git remote add upstream https://git.zx2c4.com/wireguard-go
           git fetch --no-tags upstream master
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod # the version the module declares
 
@@ -61,7 +61,7 @@ jobs:
       - name: BGP bench (${{ inputs.scenario }})
         run: sudo env "PATH=$PATH" "HOME=$HOME" tests/bgp/run.sh --scenario "${{ inputs.scenario }}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: bgp-logs
@@ -71,13 +71,13 @@ jobs:
   package-install:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod # the version the module declares
-      - uses: goreleaser/goreleaser-action@v6
+      - uses: goreleaser/goreleaser-action@v7
         with:
           distribution: goreleaser
           version: "~> v2"
