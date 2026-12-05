@@ -62,7 +62,7 @@ func runExporter(args []string, e *env) int {
 		return exitUsage
 	}
 
-	ln, err := net.Listen("tcp", addr)
+	ln, err := listenConfig.Listen(context.Background(), "tcp", addr)
 	if err != nil {
 		fmt.Fprintf(e.stderr, "igctl exporter: %v\n", err)
 		return exitError
@@ -89,6 +89,10 @@ func runExporter(args []string, e *env) int {
 	}
 	return exitOK
 }
+
+// listenConfig opens the exporter's socket. Bench builds bind it to a
+// device (bindtodevice_bench.go); production uses it as is.
+var listenConfig net.ListenConfig
 
 // exporterHandler serves /metrics for the named hubs (all found if none),
 // read at each request.
