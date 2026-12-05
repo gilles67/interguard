@@ -1,5 +1,7 @@
-# On every push to main and every pull request: build, unit tests, lint, and
-# a dry run of the packaging. Needs no root.
+# On every push to main and every pull request: build, unit tests, lint, a
+# dry run of the packaging, and the security checks that need no root
+# (govulncheck, gosec, a short fuzzing run). See docs/testing.md, "Security
+# checks". Actions are pinned by commit, with their version in a comment.
 name: CI
 
 on:
@@ -7,18 +9,20 @@ on:
     branches: [main]
   pull_request:
 
-permissions:
-  contents: read
+permissions: {} # each job asks for what it needs
 
 jobs:
   build-test-lint:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # tags, for the version from git describe
+          persist-credentials: false
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod # the version the module declares
 
@@ -37,22 +41,94 @@ jobs:
       - name: Install staticcheck
         run: go install honnef.co/go/tools/cmd/staticcheck@2026.2.2
 
-      - name: Lint (gofmt, go vet, staticcheck)
+      - name: Lint (gofmt, go vet, staticcheck, #nosec comments)
         run: make lint
+
+  # Known vulnerabilities in the Go release and the modules, only when the
+  # vulnerable code is called: fails the build.
+  govulncheck:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make security-tools
+      - run: make vulncheck
+
+  # gosec: blocking on InterGuard's packages; report only on the code
+  # inherited from wireguard-go (SARIF, in the Security tab and as an
+  # artifact).
+  gosec:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      security-events: write # upload the SARIF report
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make security-tools
+      - name: gosec
+        run: tests/security/gosec.sh "$RUNNER_TEMP/gosec"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: gosec-inherited-sarif
+          path: ${{ runner.temp }}/gosec/gosec-inherited.sarif
+          if-no-files-found: ignore
+          retention-days: 30
+      # Pull requests from forks get a read-only token: no upload there.
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        if: always() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+        with:
+          sarif_file: ${{ runner.temp }}/gosec/gosec-inherited.sarif
+          category: gosec-inherited
+
+  # Each fuzz target for 30 s, one after the other. A failing input is kept
+  # as an artifact: add it to the package's testdata/fuzz/ with the fix.
+  fuzz:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make fuzz FUZZTIME=30s
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: fuzz-failures
+          path: "**/testdata/fuzz/**"
+          retention-days: 30
 
   package:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod # the version the module declares
 
       - name: Build packages (snapshot, nothing published)
-        uses: goreleaser/goreleaser-action@v7
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
           version: "~> v2"
@@ -60,7 +136,7 @@ jobs:
 
       - run: make package
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: packages
           path: |

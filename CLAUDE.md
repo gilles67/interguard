@@ -133,6 +133,11 @@ Landed so far:
   is reported by `get=1` (`admin_down`) and the carrier reason. Interfaces set down by
   hand are left down until `interface_name` again (`igctl peer set --up`), a reload or a
   restart.
+- Security checks (0.3.0): govulncheck, gosec (`tests/security/gosec.sh`) and 30 s of
+  fuzzing in `ci.yml`; nightly govulncheck and 30 min per fuzz target in `security.yml`;
+  CodeQL in `codeql.yml`; Dependabot (gvisor ignored, updated by hand). Fuzz targets:
+  `config` (`FuzzParse`, `FuzzParseKey`), `device` (`FuzzIpcSet`), `cmd/igctl`
+  (`FuzzPubkey`); failing inputs go in the package's `testdata/fuzz/`.
 
 Next steps up to 1.0.0 are in
 [`docs/roadmap.md`](docs/roadmap.md).
@@ -235,6 +240,19 @@ tests/hub-netns.sh                             # hub + 2 wireguard-go peers in n
 tests/bgp/run.sh                               # BGP/BFD failover bench with FRR, incl. multi-WAN
 go test -race ./...                            # needs gcc (cgo)
 ```
+
+Security checks (no root; `make security-tools` installs the pinned govulncheck and gosec):
+
+```sh
+make vulncheck       # govulncheck ./...
+make gosec           # blocking on our packages, SARIF report on inherited ones
+make fuzz            # every fuzz target, FUZZTIME=30s each (FUZZ_TARGETS in the Makefile)
+```
+
+gosec: `// #nosec G304 -- reason` on the line, rule ID and reason required (`make lint`).
+A new package goes into `OWN` or `INHERITED` in `tests/security/gosec.sh`. GitHub Actions:
+`permissions: {}` at the top, per-job permissions, actions pinned by commit SHA with the
+version in a comment.
 
 See [`docs/testing.md`](docs/testing.md) for prerequisites and how to read the results.
 

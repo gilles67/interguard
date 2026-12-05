@@ -22,8 +22,21 @@ All notable changes to InterGuard are listed here. The format follows
   "Keep network managers away from InterGuard interfaces" in `docs/operations.md` for
   systemd-networkd and NetworkManager.
 
+- Automated security checks in GitHub Actions: govulncheck on every push and every
+  night, gosec (blocking on InterGuard's own code), fuzzing of the config parser, the key
+  decoding, UAPI `set=1` and `igctl pubkey` (30 s per target on every push, 30 minutes
+  every night), CodeQL, and Dependabot for Go modules and actions. `make vulncheck`,
+  `make gosec`, `make fuzz` run them locally (docs/testing.md, "Security checks").
+
 ### Changed
 
+- **Keys must be in canonical base64**, as `wg` and `igctl` print them: 44 characters.
+  Found by fuzzing: a key with a carriage return or a line feed inside, or with non-zero
+  unused bits in its last character, was accepted as another spelling of a valid key.
+  Keys made by `wg genkey`, `wg pubkey` or `igctl` are not affected.
+- `igctl metrics` never writes a label without its value, and `interguard status --json`
+  and `igctl show --json` fail (exit status 1) when the output cannot be written.
+- GitHub Actions: every action pinned by commit SHA, and token permissions set per job.
 - **A missing overlay VRF no longer stops the hub.** The interface is kept down, without
   addresses and out of any VRF (so nothing leaks into the main table), with carrier down
   (`VRF vrf-core missing`), and comes up in the VRF as soon as it exists; the same when

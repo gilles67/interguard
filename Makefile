@@ -2,7 +2,11 @@
 #
 #   make              build ./interguard and ./igctl for this machine (static)
 #   make test         unit tests
-#   make lint         gofmt, go vet, staticcheck
+#   make lint         gofmt, go vet, staticcheck, #nosec comments
+#   make vulncheck    govulncheck: known vulnerabilities in reachable code
+#   make gosec        gosec, blocking on InterGuard's packages (tests/security/gosec.sh)
+#   make fuzz         each fuzz target for FUZZTIME (default 30s)
+#   make security-tools  install govulncheck and gosec at the pinned versions
 #   make dist         static binaries for linux/amd64 and linux/arm64 in dist/
 #   make package      .deb and .rpm packages in dist/ (needs goreleaser)
 #   make install      install both binaries, the systemd unit and /etc/interguard
@@ -20,6 +24,16 @@ SYSCONFDIR ?= /etc
 GO ?= go
 STATICCHECK ?= staticcheck
 GORELEASER ?= goreleaser
+GOVULNCHECK ?= govulncheck
+GOSEC ?= gosec
+
+# Security tools, pinned (CI installs these with make security-tools).
+GOVULNCHECK_VERSION := v1.10.0
+GOSEC_VERSION := v2.30.0
+
+# Fuzz targets, as package:Target, run one after the other by make fuzz.
+FUZZ_TARGETS := ./config:FuzzParse ./config:FuzzParseKey ./device:FuzzIpcSet ./cmd/igctl:FuzzPubkey
+FUZZTIME ?= 30s
 
 MAKEFLAGS += --no-print-directory
 export GO111MODULE := on
@@ -57,6 +71,25 @@ lint:
 	@command -v $(STATICCHECK) >/dev/null || { echo "staticcheck not found: go install honnef.co/go/tools/cmd/staticcheck@latest"; exit 1; }
 	$(STATICCHECK) ./...
 	$(STATICCHECK) -tags integration ./...
+	@bad="$$(grep -rn --include='*.go' '#nosec' . | grep -vE '#nosec G[0-9]{3}( G[0-9]{3})* -- [^ ]')" || true; \
+		if [ -n "$$bad" ]; then echo "#nosec needs rule IDs and a reason: // #nosec G304 -- why"; echo "$$bad"; exit 1; fi
+
+vulncheck:
+	@command -v $(GOVULNCHECK) >/dev/null || { echo "govulncheck not found: make security-tools"; exit 1; }
+	$(GOVULNCHECK) ./...
+
+gosec:
+	GOSEC=$(GOSEC) tests/security/gosec.sh dist
+
+fuzz:
+	@set -e; for t in $(FUZZ_TARGETS); do \
+		echo "== $${t#*:} ($${t%%:*}, $(FUZZTIME))"; \
+		$(GO) test -run '^$$' -fuzz "^$${t#*:}$$" -fuzztime $(FUZZTIME) $${t%%:*}; \
+	done
+
+security-tools:
+	$(GO) install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
+	$(GO) install github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION)
 
 dist:
 	@mkdir -p dist
@@ -95,4 +128,4 @@ install-systemd:
 clean:
 	rm -rf interguard dist
 
-.PHONY: all build test lint dist package install install-systemd clean
+.PHONY: all build test lint vulncheck gosec fuzz security-tools dist package install install-systemd clean

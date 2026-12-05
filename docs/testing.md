@@ -241,6 +241,72 @@ A few staticcheck checks are turned off in `device/` and `conn/` only
 (`device/staticcheck.conf`, `conn/staticcheck.conf`): they report code inherited from
 wireguard-go that we keep as upstream has it. Our own packages get every check.
 
+`make lint` also refuses a `#nosec` comment (gosec, below) without rule IDs and a reason:
+`// #nosec G304 -- the config file, chosen by the administrator`.
+
+## Security checks
+
+All run without root, in GitHub Actions and locally. Install the pinned tools with
+`make security-tools` (versions in the `Makefile`; they land in `~/go/bin`).
+
+| Check | Command | In CI | Fails on |
+| --- | --- | --- | --- |
+| [govulncheck](https://go.dev/doc/security/vuln/): known vulnerabilities of the Go release and the modules | `make vulncheck` | `ci.yml` (every push and pull request), `security.yml` (every night) | a vulnerability in code that is actually called |
+| [gosec](https://github.com/securego/gosec) | `make gosec` (`tests/security/gosec.sh`) | `ci.yml` | any finding in InterGuard's packages; findings in the code inherited from wireguard-go are reported only |
+| Fuzzing (`go test -fuzz`) | `make fuzz` (30 s per target; `FUZZTIME=10m` for longer) | `ci.yml`: 30 s per target; `security.yml`: 30 min per target, the corpus kept from night to night | a panic or a broken property |
+| [CodeQL](https://codeql.github.com/), `security-extended` queries | (GitHub only) | `codeql.yml`: push to `main`, pull requests, every Monday | new alerts are shown on the pull request |
+| Dependabot | (GitHub only) | `.github/dependabot.yml`: Go modules and actions, weekly | its pull requests go through `ci.yml` |
+
+**Reading the results.**
+
+- govulncheck prints each vulnerability with its ID (`GO-2026-1234`), the module and
+  version that fixes it, and the call path from our code. Fix it by upgrading
+  (`go get module@fixed-version`, or a newer Go in `go.mod`'s `toolchain` line for the
+  standard library). Vulnerabilities in code we do not call are listed without failing.
+- gosec, blocking part: `[file:line] - G304 (CWE-22): ...`. Fix the code. If the finding
+  is not a problem, add `// #nosec G304 -- why` on that line. The report on the inherited
+  packages is `dist/gosec-inherited.sarif` locally, the `gosec-inherited-sarif` artifact of
+  the CI run, and in the repository's
+  Security tab (category `gosec-inherited`); only findings in InterGuard's own files there
+  (such as `device/peer_tun.go`) fail. A new package must be added to `OWN` or `INHERITED`
+  in `tests/security/gosec.sh`.
+- CodeQL and gosec alerts: Security tab > Code scanning. The repository is public, so code
+  scanning costs nothing. CodeQL runs as an "advanced setup" (`codeql.yml`): do not enable
+  its "default setup" in the settings, which would disable the workflow.
+- Fuzzing: a failure prints the input and saves it as
+  `PACKAGE/testdata/fuzz/FuzzName/HASH`. CI keeps these files as the `fuzz-failures`
+  artifact. Copy the file into the package's `testdata/fuzz/FuzzName/` (give it a name
+  that says what it is), fix the code, and commit both: `go test` then runs it every time.
+- The nightly `security.yml` emails its failures to whoever last changed its `cron` line
+  (GitHub's rule for scheduled workflows), if their notification settings send failed
+  Actions runs. In a public repository, GitHub disables scheduled workflows after 60 days
+  without activity; re-enable them in the Actions tab.
+
+### Fuzzing
+
+| Target | Package | Checks |
+| --- | --- | --- |
+| `FuzzParse` | `config` | the config file parser never panics, ends quickly, gives the same result twice, and what it accepts is valid (names, MTU, unique keys...); there is no config writer to round-trip through |
+| `FuzzParseKey` | `config` | base64 keys (config file, `igctl`): exactly the canonical 44-character encoding of 32 bytes is accepted, and printed back the same |
+| `FuzzIpcSet` | `device` | UAPI `set=1`, InterGuard keys included, on a device with the fake interface manager: never panics, and `get=1` still prints the whole state |
+| `FuzzPubkey` | `cmd/igctl` | `igctl pubkey` accepts exactly one key (spaces around it allowed), prints a valid public key, never echoes its input |
+
+Run one target:
+
+```sh
+go test -run '^$' -fuzz '^FuzzParse$' -fuzztime 5m ./config
+```
+
+Without `-fuzz`, `go test` runs each target on its seeds (`f.Add` in the test) and on the
+files in `testdata/fuzz/FuzzName/`, so they are regression tests too. The inputs the fuzzer
+found interesting are kept in `$(go env GOCACHE)/fuzz`.
+
+To add a target: write `func FuzzName(f *testing.F)` in a `_test.go` file of the package,
+seed it with `f.Add` from the inputs of the existing tests, check properties (not only "no
+panic") in `f.Fuzz`, keep it away from the network and from files outside a temporary
+directory, and add `./package:FuzzName` to `FUZZ_TARGETS` in the `Makefile` (CI runs that
+list).
+
 ## Package install test
 
 `tests/package/install-deb.sh` installs the `.deb` built by `make package` in a Debian 13
@@ -283,12 +349,18 @@ GitHub Actions, in `.github/workflows/`:
 
 | Workflow | When | What |
 | --- | --- | --- |
-| `ci.yml` | every push to `main`, every pull request | static builds (amd64, arm64), `go test`, `go test -race`, `make lint`, and a goreleaser snapshot whose packages are kept for 7 days |
+| `ci.yml` | every push to `main`, every pull request | static builds (amd64, arm64), `go test`, `go test -race`, `make lint`, a goreleaser snapshot whose packages are kept for 7 days, and the [security checks](#security-checks): govulncheck, gosec, 30 s of fuzzing per target |
+| `security.yml` | every night, and by hand | govulncheck, and 30 minutes of fuzzing per target |
+| `codeql.yml` | every push to `main`, every pull request, every Monday | CodeQL code scanning |
 | `release.yml` | a `v*` tag is pushed | the release build, published as a **draft** GitHub Release (see below) |
 | `tests.yml` | by hand: Actions > Root tests > Run workflow | as root: integration tests, `tests/hub-netns.sh`, the BGP bench (with the real `ip vrf exec`), and the package install test; bench logs are kept as an artifact |
 
 The root tests are not run on every push: they need `sudo`, FRR from deb.frrouting.org,
 and a few minutes.
+
+Every workflow starts with no token permission (`permissions: {}`) and each job asks only
+for what it needs. Actions are pinned by commit, with the version in a comment
+(`actions/checkout@3d3c42e... # v7.0.1`); Dependabot updates both.
 
 ### Making a release
 

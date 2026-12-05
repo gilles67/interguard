@@ -1,0 +1,70 @@
+# Every night (and by hand: Actions > Security > Run workflow): govulncheck
+# again, so that a vulnerability published since the last commit is seen,
+# and each fuzz target for 30 minutes, with the corpus kept from night to
+# night. See docs/testing.md, "Security checks".
+#
+# A failed scheduled run is emailed to whoever last changed the cron line
+# below (GitHub's rule for scheduled workflows), if their notification
+# settings send Actions failures. In a public repository, GitHub disables
+# scheduled workflows after 60 days without activity: re-enable them in the
+# Actions tab.
+name: Security
+
+on:
+  schedule:
+    - cron: "17 2 * * *" # 02:17 UTC
+  workflow_dispatch:
+    inputs:
+      fuzztime:
+        description: Time per fuzz target
+        default: 30m
+
+permissions: {} # each job asks for what it needs
+
+jobs:
+  govulncheck:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make security-tools
+      - run: make vulncheck
+
+  fuzz:
+    runs-on: ubuntu-24.04
+    # 4 targets x 30 minutes, plus building and the cache.
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Where go keeps the fuzz corpus
+        id: corpus
+        run: echo "dir=$(go env GOCACHE)/fuzz" >>"$GITHUB_OUTPUT"
+      # The inputs found interesting so far, from the last night's run.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.corpus.outputs.dir }}
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+      - name: Fuzz each target
+        run: make fuzz FUZZTIME="$FUZZTIME"
+        env:
+          FUZZTIME: ${{ inputs.fuzztime || '30m' }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: fuzz-failures
+          path: "**/testdata/fuzz/**"
+          retention-days: 30
