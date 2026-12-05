@@ -39,3 +39,6 @@ go.work.sum
 
 # Release builds (make dist, make package)
 /dist/
+
+# Claude
+/prompts/
