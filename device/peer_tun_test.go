@@ -150,30 +150,21 @@ func TestHubPeerTUNPing(t *testing.T) {
 	}
 }
 
-func TestHubSourceFilter(t *testing.T) {
+// TestHubAnySource checks that a peer with its own TUN delivers packets
+// whatever their source, even one outside its UAPI allowed_ip entries.
+func TestHubAnySource(t *testing.T) {
 	h := genHub(t)
+	err := h.hub.IpcSet(uapiCfg(
+		"public_key", hex.EncodeToString(h.remoteKeys[0][:]),
+		"allowed_ip", netip.PrefixFrom(remoteIP, 32).String(),
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
 	other := netip.MustParseAddr("10.9.9.9")
-
-	// No filter by default: any source is accepted.
-	transit(t, h.remoteTUNs[0], h.hubTUNs[0], tuntest.Ping(hubIP, other))
-
-	h.hubPeers[0].SetSourceFilter([]netip.Prefix{netip.PrefixFrom(remoteIP, 32)})
 	transit(t, h.remoteTUNs[0], h.hubTUNs[0], tuntest.Ping(hubIP, remoteIP))
-	h.remoteTUNs[0].Outbound <- tuntest.Ping(hubIP, other)
-	silent(t, h.hubTUNs[0], "filtered source delivered")
-
-	// The filter is per peer.
-	transit(t, h.remoteTUNs[1], h.hubTUNs[1], tuntest.Ping(hubIP, other))
-
-	h.hubPeers[0].SetSourceFilter(nil)
 	transit(t, h.remoteTUNs[0], h.hubTUNs[0], tuntest.Ping(hubIP, other))
-
-	// The filter never shows up as AllowedIPs (it uses its own trie).
-	h.hubPeers[0].SetSourceFilter([]netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")})
-	h.hub.allowedips.EntriesForPeer(h.hubPeers[0], func(p netip.Prefix) bool {
-		t.Errorf("unexpected AllowedIPs entry %v", p)
-		return true
-	})
+	transit(t, h.remoteTUNs[1], h.hubTUNs[1], tuntest.Ping(hubIP, other))
 }
 
 func TestHubRemovePeerClosesTUN(t *testing.T) {

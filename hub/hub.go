@@ -95,7 +95,6 @@ func addInterface(dev *device.Device, p *config.Peer, infof func(string, ...any)
 	if err != nil {
 		return fmt.Errorf("unable to create TUN: %w", err)
 	}
-	peer.SetSourceFilter(p.AllowedIPs)
 	if err := peer.AttachTUN(t); err != nil {
 		t.Close()
 		return err

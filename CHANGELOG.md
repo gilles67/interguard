@@ -7,6 +7,17 @@ All notable changes to InterGuard are listed here. The format follows
 
 ## [Unreleased]
 
+### Removed
+
+- **`AllowedIPs` in `[Peer]`** (the optional source filter). It does not fit routers running
+  BGP: it had to list every prefix a site may announce, and it dropped legitimate traffic
+  when BGP sent a site's traffic through another site during a failover. Peers with their
+  own interface now always accept any source address; `interguard check` and the hub
+  refuse a config that still has the key. `interguard check` no longer prints a
+  `source filter` line.
+  Migration: delete the `AllowedIPs` lines from `[Peer]`; use the nftables recipe in
+  `docs/operations.md`, "Anti-spoofing", if you relied on them.
+
 ## [0.1.0] - 2026-12-01
 
 First release. InterGuard is a fork of wireguard-go, based on upstream commit `b3bc704`.

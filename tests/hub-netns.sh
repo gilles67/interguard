@@ -10,7 +10,7 @@
 #     192.168.10.2/30, fe80::2/64              192.168.20.2/30, fe80::2/64
 #           | veth 10.0.1.0/24                       | veth 10.0.2.0/24
 #           +--------- ns hub: interguard -----------+
-#               t-a: 192.168.10.1/30, fe80::1/64, source filter (AllowedIPs)
+#               t-a: 192.168.10.1/30, fe80::1/64
 #               t-b: 192.168.20.1/30, fe80::1/64, in VRF vrf-core
 #
 # Both tunnels use the same link-local addresses: only per-peer interfaces
@@ -22,6 +22,8 @@
 # by up to 1 s) and 5 s (3 s, plus 1 s between checks, plus up to 1 s for the
 # kernel to publish it), with 0.5 s of slack for scheduling, and get it back
 # when the link returns.
+#
+# Any source address is accepted from a peer.
 #
 # Usage: tests/hub-netns.sh [INTERGUARD [WIREGUARD-GO]]
 #
@@ -162,7 +164,6 @@ PersistentKeepalive = 1
 DeadTimeout = 3
 Interface = a
 Address = 192.168.10.1/30, fe80::1/64
-AllowedIPs = 192.168.10.2/32, fe80::/64
 
 [Peer]
 PublicKey = $(cat "$tmp/b.pub")
@@ -247,15 +248,14 @@ else
 fi
 check "IPv4 hub -> a after recovery" nh $ping4 192.168.10.2
 
-# Source filter: a has AllowedIPs, b has none. Both peers send from an extra
-# address that the hub routes back through their interface.
+# Any source: both peers send from an extra address that the hub routes back
+# through their interface. The hub delivers it, as designed.
 na ip addr add 10.99.0.1/32 dev wga
 nb ip addr add 10.99.0.2/32 dev wgb
 nh ip route add 10.99.0.1/32 dev t-a
 nh ip route add 10.99.0.2/32 dev t-b vrf vrf-core
-check "no filter on b: any source accepted" nb $ping4 -I 10.99.0.2 192.168.20.1
-check_not "filter on a: source 10.99.0.1 dropped" na $ping4 -I 10.99.0.1 192.168.10.1
-check "filter on a: drop logged by the hub" grep -q "disallowed source address" "$tmp/hub.log"
+check "any source accepted from a" na $ping4 -I 10.99.0.1 192.168.10.1
+check "any source accepted from b" nb $ping4 -I 10.99.0.2 192.168.20.1
 
 # Removing a peer deletes its interface only.
 wg set "$hub" peer "$(cat "$tmp/a.pub")" remove

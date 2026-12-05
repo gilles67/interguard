@@ -80,15 +80,6 @@ type Peer struct {
 	Addresses []netip.Prefix // addresses assigned to the interface
 	MTU       int
 	VRF       string // overlay VRF, empty: none
-
-	// AllowedIPs is the optional source filter. When empty, packets from
-	// this peer are accepted whatever their source address.
-	AllowedIPs []netip.Prefix
-}
-
-// SourceFilter reports whether the source address filter is enabled.
-func (p *Peer) SourceFilter() bool {
-	return len(p.AllowedIPs) > 0
 }
 
 // KeyLen is the length of a Curve25519 key in bytes.

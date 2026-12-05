@@ -73,7 +73,7 @@ Interface = paris
 	}
 	p := cfg.Peers[0]
 	if p.Name != "paris" || p.MTU != DefaultMTU || p.VRF != "" || p.Endpoint != "" ||
-		p.SourceFilter() || len(p.Addresses) != 0 || !p.PresharedKey.IsZero() || p.Line != 5 {
+		len(p.Addresses) != 0 || !p.PresharedKey.IsZero() || p.Line != 5 {
 		t.Errorf("unexpected peer defaults: %+v", p)
 	}
 }
@@ -97,7 +97,6 @@ Address = 169.254.10.1/30
 Address = fe80::1/64       # Address may be repeated
 MTU = 1380
 VRF = vrf-core
-AllowedIPs = 10.1.2.3/16, ::/0
 
 [Peer]
 PublicKey = `+peer2+`
@@ -113,12 +112,8 @@ Interface = abcdefghijkl   # 3 + 12 = 15 characters, the maximum
 	if fmt.Sprint(p.Addresses) != fmt.Sprint(want) {
 		t.Errorf("Addresses = %v, want %v", p.Addresses, want)
 	}
-	// Source filter networks are masked, interface addresses are not.
-	if got := fmt.Sprint(p.AllowedIPs); got != "[10.1.0.0/16 ::/0]" {
-		t.Errorf("AllowedIPs = %s", got)
-	}
 	if p.PublicKey.String() != peer1 || p.PresharedKey.IsZero() || p.Endpoint != "[2001:db8::1]:51821" ||
-		p.PersistentKeepalive != 25 || p.Name != "w1-paris" || p.MTU != 1380 || p.VRF != "vrf-core" || !p.SourceFilter() {
+		p.PersistentKeepalive != 25 || p.Name != "w1-paris" || p.MTU != 1380 || p.VRF != "vrf-core" {
 		t.Errorf("unexpected peer: %+v", p)
 	}
 	if p := cfg.Peers[1]; p.Name != "w1-abcdefghijkl" || p.PersistentKeepalive != 0 || p.Endpoint != "vpn.example.com:51820" {
@@ -166,6 +161,10 @@ func TestInvalid(t *testing.T) {
 		{"unknown key", hub + peer + "Foo = bar\n", []string{"8: unknown key Foo in [Peer]"}},
 		{"wg-quick key in hub", hub + "Address = 10.0.0.1/24\n" + peer,
 			[]string{"5: Address is not a [Hub] key: it belongs in each [Peer] section"}},
+		{"AllowedIPs removed", hub + peer + "AllowedIPs = 10.0.0.0/8\nallowedips = ::/0\n", []string{
+			`8: AllowedIPs is no longer supported in [Peer] (removed in 0.2.0): peers with their own interface accept any source; see docs/operations.md, "Anti-spoofing"`,
+			`9: AllowedIPs is no longer supported in [Peer]`}},
+		{"AllowedIPs in hub", hub + "AllowedIPs = 10.0.0.0/8\n" + peer, []string{"5: unknown key AllowedIPs in [Hub]"}},
 		{"duplicate key", hub + peer + "Interface = lyon\n", []string{"8: Interface is set twice in this [Peer] section (first at line 7)"}},
 		{"empty value", hub + peer + "VRF =\n", []string{"8: VRF has no value"}},
 		{"missing private key", "[Hub]\n" + peer, []string{"1: [Hub] has no PrivateKey"}},
@@ -200,7 +199,6 @@ func TestInvalid(t *testing.T) {
 		{"empty list item", hub + peer + "Address = 169.254.10.1/30,\n", []string{"8: Address: empty item in list"}},
 		{"duplicate address", hub + peer + "Address = 169.254.10.1/30\nAddress = 169.254.10.1/24\n", []string{"9: Address 169.254.10.1 is listed twice"}},
 		{"unspecified address", hub + peer + "Address = 0.0.0.0/0\n", []string{"8: Address \"0.0.0.0/0\": not usable"}},
-		{"bad AllowedIPs", hub + peer + "AllowedIPs = 10.0.0.0\n", []string{"8: AllowedIPs \"10.0.0.0\": expected a network with prefix length"}},
 		{"MTU not a number", hub + peer + "MTU = big\n", []string{"8: MTU \"big\": expected a number from 68 to 65535"}},
 		{"MTU too small", hub + peer + "MTU = 67\n", []string{"8: MTU \"67\""}},
 		{"MTU too large", hub + peer + "MTU = 65536\n", []string{"8: MTU \"65536\""}},

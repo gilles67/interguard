@@ -103,11 +103,6 @@ func printSummary(w io.Writer, cfg *config.Config) {
 		} else {
 			row("vrf", "%s", p.VRF)
 		}
-		if p.SourceFilter() {
-			row("source filter", "%s", joinPrefixes(p.AllowedIPs))
-		} else {
-			row("source filter", "off (any source accepted)")
-		}
 	}
 }
 

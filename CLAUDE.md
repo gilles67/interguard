@@ -44,7 +44,7 @@ Landed so far:
   (`docs/configuration.md`).
 - `interguard check <file>` (`check.go`): validates a config file and prints the interfaces
   it would create. Example file: `examples/wan1.conf`.
-- `device/peer_tun.go`: one TUN per peer (`Peer.AttachTUN`, `Peer.SetSourceFilter`),
+- `device/peer_tun.go`: one TUN per peer (`Peer.AttachTUN`), accepting any source address,
   hooked into `send.go` / `receive.go` / `removePeerLocked` with a few lines each. A
   device may have no device-level TUN (`NewDevice(nil, ...)`).
 - `hub/`: starts a hub from a `config.Config` (UAPI for keys and peers, TUN + netlink for
@@ -111,13 +111,15 @@ What InterGuard changes:
 2. **Send path**: `RoutineReadFromTUN` becomes per peer. No `allowedips.Lookup(dst)`: every
    packet read from a peer's TUN is for that peer.
 3. **Receive path**: `RoutineSequentialReceiver` writes to `peer.tun`. The
-   `allowedips.Lookup(src) == peer` check is removed by default (needed for BGP prefixes and
-   IPv6 link-local / BGP unnumbered). An optional per-peer source filter may be added.
+   `allowedips.Lookup(src) == peer` check is removed for peers with their own TUN (needed for
+   BGP prefixes and IPv6 link-local / BGP unnumbered). No per-peer source filter: `AllowedIPs`
+   in `[Peer]` was removed in 0.2.0; anti-spoofing is nftables on each interface
+   (`docs/operations.md`, "Anti-spoofing").
 4. **Carrier**: `TUNSETCARRIER` follows handshake / session state.
 5. **Config**: a wg-quick-like file where `[Interface]` is renamed `[Hub]`
    (`PrivateKey`, `ListenPort`, `Prefix`, `FwMark`), and `igctl`. UAPI gains
    device key `prefix=` and per-peer keys `interface_name=`, `mtu=`,
-   `address=`, `vrf=`, `source_filter=`. `get=1` output stays compatible so `wg show` keeps
+   `address=`, `vrf=`. `get=1` output stays compatible so `wg show` keeps
    working for keys, endpoints and handshakes.
 6. **VRFs**: underlay, no config key: the hub is launched in its WAN VRF with
    `ip vrf exec <vrf> interguard ...`, so its UDP socket lives there; overlay, each peer interface is enslaved to its `VRF` via netlink, with addresses, MTU and link up

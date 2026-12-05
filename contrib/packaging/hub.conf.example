@@ -54,9 +54,9 @@ Address = 10.255.1.0/31
 # Optional, default 1420.
 #MTU = 1420
 
-# Optional source filter: accept from this site only packets whose source is
-# in these networks. Without it, any source is accepted (what BGP needs).
-#AllowedIPs = 10.255.1.1/32, 192.168.1.0/24
+# Packets from this site are accepted whatever their source address (what
+# BGP needs). To drop spoofed sources, use nftables on the interface: see
+# docs/operations.md, "Anti-spoofing".
 
 # The site's side is a standard WireGuard interface with
 # AllowedIPs = 0.0.0.0/0, ::/0 for this hub (see examples/multi-wan/).

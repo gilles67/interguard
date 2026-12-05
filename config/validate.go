@@ -18,10 +18,10 @@ import (
 var (
 	hubKeys  = []string{"PrivateKey", "ListenPort", "Prefix", "FwMark"}
 	peerKeys = []string{"PublicKey", "PresharedKey", "Endpoint", "PersistentKeepalive",
-		"DeadTimeout", "Interface", "Address", "MTU", "VRF", "AllowedIPs"}
+		"DeadTimeout", "Interface", "Address", "MTU", "VRF"}
 
 	// Keys that may appear on several lines; their values add up.
-	listKeys = map[string]bool{"Address": true, "AllowedIPs": true}
+	listKeys = map[string]bool{"Address": true}
 
 	// Explanations for keys people are likely to copy from a wg-quick file.
 	perPeer     = "it belongs in each [Peer] section, since every peer has its own interface"
@@ -31,8 +31,15 @@ var (
 		"dns": unsupported, "table": unsupported, "saveconfig": unsupported,
 		"preup": unsupported, "postup": unsupported, "predown": unsupported, "postdown": unsupported,
 	}
-	peerHints = map[string]string{
-		"sourcefilter": "set AllowedIPs to enable the source filter",
+	peerHints = map[string]string{}
+
+	// Keys removed in a past version, by section and lower-case key: the
+	// whole error message, with what to do instead.
+	removedKeys = map[string]map[string]string{
+		"Peer": {
+			"allowedips": "AllowedIPs is no longer supported in [Peer] (removed in 0.2.0): peers with their own interface accept any source; " +
+				`see docs/operations.md, "Anti-spoofing"`,
+		},
 	}
 )
 
@@ -83,7 +90,9 @@ func collect(s section, known []string, hints map[string]string, e *Error) map[s
 		lower := strings.ToLower(en.key)
 		name, ok := canon[lower]
 		if !ok {
-			if hint, ok := hints[lower]; ok {
+			if msg, ok := removedKeys[s.name][lower]; ok {
+				e.add(en.line, "%s", msg)
+			} else if hint, ok := hints[lower]; ok {
 				e.add(en.line, "%s is not a [%s] key: %s", en.key, s.name, hint)
 			} else {
 				e.add(en.line, "unknown key %s in [%s] (valid keys: %s)", en.key, s.name, strings.Join(known, ", "))
@@ -205,8 +214,7 @@ func buildPeer(s section, prefix string, e *Error) Peer {
 		e.add(s.line, "[Peer] has no Interface: set the name of its network interface (for example Interface = paris)")
 	}
 
-	p.Addresses = parsePrefixes(keys["Address"], "Address", true, e)
-	p.AllowedIPs = parsePrefixes(keys["AllowedIPs"], "AllowedIPs", false, e)
+	p.Addresses = parseAddresses(keys["Address"], "Address", e)
 
 	if en, ok := one(keys, "MTU"); ok {
 		mtu, err := strconv.Atoi(en.value)
@@ -301,9 +309,9 @@ func one(keys map[string][]entry, name string) (entry, bool) {
 	return entry{}, false
 }
 
-// parsePrefixes parses comma separated prefixes from all lines of a list key.
-// Addresses keep their host bits (169.254.10.1/30); filters are masked.
-func parsePrefixes(entries []entry, key string, isAddress bool, e *Error) []netip.Prefix {
+// parseAddresses parses comma separated interface addresses from all lines of
+// a list key. Addresses keep their host bits (169.254.10.1/30).
+func parseAddresses(entries []entry, key string, e *Error) []netip.Prefix {
 	var out []netip.Prefix
 	seen := make(map[netip.Addr]bool)
 	for _, en := range entries {
@@ -315,27 +323,19 @@ func parsePrefixes(entries []entry, key string, isAddress bool, e *Error) []neti
 			}
 			pfx, err := netip.ParsePrefix(item)
 			if err != nil {
-				if isAddress {
-					e.add(en.line, "%s %q: expected an address with prefix length, such as 169.254.10.1/30 or fe80::1/64", key, item)
-				} else {
-					e.add(en.line, "%s %q: expected a network with prefix length, such as 10.0.0.0/8 or 2001:db8::/32", key, item)
-				}
+				e.add(en.line, "%s %q: expected an address with prefix length, such as 169.254.10.1/30 or fe80::1/64", key, item)
 				continue
 			}
-			if isAddress {
-				a := pfx.Addr()
-				if a.IsUnspecified() || a.IsMulticast() {
-					e.add(en.line, "%s %q: not usable as an interface address", key, item)
-					continue
-				}
-				if seen[a] {
-					e.add(en.line, "%s %s is listed twice", key, a)
-					continue
-				}
-				seen[a] = true
-			} else {
-				pfx = pfx.Masked()
+			a := pfx.Addr()
+			if a.IsUnspecified() || a.IsMulticast() {
+				e.add(en.line, "%s %q: not usable as an interface address", key, item)
+				continue
 			}
+			if seen[a] {
+				e.add(en.line, "%s %s is listed twice", key, a)
+				continue
+			}
+			seen[a] = true
 			out = append(out, pfx)
 		}
 	}

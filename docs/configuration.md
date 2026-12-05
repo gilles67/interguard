@@ -107,8 +107,7 @@ A complete example is in [`examples/wan1.conf`](../examples/wan1.conf).
 - One `Key = Value` per line. `#` starts a comment, also at the end of a line.
 - Section and key names are case-insensitive, as with `wg`.
 - Unknown sections and keys are errors (`[Interface]` is rejected: use `[Hub]`).
-- A key may appear only once per section, except `Address` and `AllowedIPs`, whose lines add
-  up.
+- A key may appear only once per section, except `Address`, whose lines add up.
 - Empty values (`Key =`) are errors: leave the line out to use the default.
 
 ### `[Hub]`
@@ -137,7 +136,11 @@ At least one per file.
 | `Address` | Addresses assigned to that interface, with prefix length (`169.254.10.1/30`), comma separated. |
 | `MTU` | Interface MTU, 68 to 65535, at least 1280 if the interface has IPv6 addresses. Default: 1420. |
 | `VRF` | Optional overlay VRF to enslave the interface to (where BGP runs). The VRF must exist. |
-| `AllowedIPs` | Optional per-peer source filter, comma separated networks. When set, packets from this peer are accepted only if their source address is in one of them. When absent (default), any source is accepted. |
+
+There is no `AllowedIPs` in `[Peer]`: packets from a peer are accepted whatever their source
+address, since BGP may send any prefix over any tunnel. Up to 0.1.0 it was an optional
+source filter; since 0.2.0 it is an error. To drop spoofed sources, filter on the peer
+interface with nftables: see [operations.md, "Anti-spoofing"](operations.md#anti-spoofing).
 
 ### Carrier and liveness
 
@@ -196,7 +199,10 @@ Peer level (after a `public_key=` line):
 | `mtu` | Interface MTU. |
 | `address` | One address with prefix length; repeatable. |
 | `vrf` | Overlay VRF name, empty to detach. |
-| `source_filter` | `true` or `false`. Set to `true` when the peer has `AllowedIPs` in the config file; the networks themselves use the standard `allowed_ip` key. |
+
+The standard `allowed_ip` key is still accepted and shown by `get=1`, but a peer with its
+own interface ignores it: it accepts any source address and sends everything written to
+its interface.
 
 `get=1` output stays compatible with `wg show`; the new keys are appended.
 

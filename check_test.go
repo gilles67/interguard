@@ -29,7 +29,6 @@ func TestCheckExample(t *testing.T) {
 		"address        169.254.10.1/30, fe80::1/64",
 		"\nw1-lyon\n",
 		"dead timeout   1m20s",
-		"source filter  169.254.11.2/32, fe80::/64, 10.20.0.0/16",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
