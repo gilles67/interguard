@@ -107,9 +107,16 @@ type Key [KeyLen]byte
 // that logging a Config cannot leak it.
 type SecretKey [KeyLen]byte
 
+// decodeKey accepts exactly the canonical base64 encoding of 32 bytes, as wg
+// and igctl print keys: 44 characters, unused bits zero. Go's decoder alone
+// would also accept CR and LF anywhere and non-zero unused bits, so that one
+// key would have several spellings.
 func decodeKey(s string) ([KeyLen]byte, error) {
 	var k [KeyLen]byte
-	b, err := base64.StdEncoding.DecodeString(s)
+	if len(s) != base64.StdEncoding.EncodedLen(KeyLen) {
+		return k, errors.New("not a valid key: expected 44 characters of base64 encoding 32 bytes, as printed by `igctl genkey`")
+	}
+	b, err := base64.StdEncoding.Strict().DecodeString(s)
 	if err != nil || len(b) != KeyLen {
 		return k, errors.New("not a valid key: expected 44 characters of base64 encoding 32 bytes, as printed by `igctl genkey`")
 	}
