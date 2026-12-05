@@ -20,7 +20,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: stable
+          go-version-file: go.mod # the version the module declares
 
       - name: Unit tests
         run: go test ./...

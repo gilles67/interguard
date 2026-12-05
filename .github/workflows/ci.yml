@@ -20,7 +20,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: stable
+          go-version-file: go.mod # the version the module declares
 
       - name: Build (static, this machine)
         run: make build && ./interguard version
@@ -49,7 +49,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: stable
+          go-version-file: go.mod # the version the module declares
 
       - name: Build packages (snapshot, nothing published)
         uses: goreleaser/goreleaser-action@v6

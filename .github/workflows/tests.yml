@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: stable
+          go-version-file: go.mod # the version the module declares
       - name: Kernel modules
         run: sudo modprobe vrf && sudo modprobe tun
       - name: Integration tests (TUN, netlink, carrier, VRF sockets)
@@ -43,7 +43,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: stable
+          go-version-file: go.mod # the version the module declares
 
       - name: Install wireguard-tools and FRR (deb.frrouting.org)
         run: |
@@ -76,7 +76,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
-          go-version: stable
+          go-version-file: go.mod # the version the module declares
       - uses: goreleaser/goreleaser-action@v6
         with:
           distribution: goreleaser
