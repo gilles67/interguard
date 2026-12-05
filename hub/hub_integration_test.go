@@ -434,3 +434,44 @@ func inetChecksum(b []byte) uint16 {
 	}
 	return ^uint16(sum)
 }
+
+// TestStartUnresolvableEndpoint: a host name that does not resolve does not
+// stop the hub; the peer is created without endpoint.
+func TestStartUnresolvableEndpoint(t *testing.T) {
+	needRoot(t)
+	loUp(t)
+	var mu sync.Mutex
+	var logs []string
+	cfg, err := config.Parse(strings.NewReader(`[Hub]
+PrivateKey = rjjnSCfLT/Gz6k1y+hfF1uPCh4PP66c/wcEmsYl8/P8=
+Prefix = t-
+
+[Peer]
+PublicKey = q/fHJtlDQ446VMIOXW1kulWKkJ3Q4ulH05MhdL1Bgvs=
+Endpoint = does-not-exist.invalid:51820
+Interface = a
+`), "test.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := Start(cfg, Options{Logger: device.NewLogger(device.LogLevelError, "hub: "), Infof: func(f string, a ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		logs = append(logs, fmt.Sprintf(f, a...))
+	}})
+	if err != nil {
+		t.Fatalf("the hub did not start: %v", err)
+	}
+	defer h.Close()
+	if _, err := netlink.LinkByName("t-a"); err != nil {
+		t.Errorf("t-a not created: %v", err)
+	}
+	waitFor(t, "the resolver warning", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return strings.Contains(strings.Join(logs, "\n"), "t-a: warning: endpoint does-not-exist.invalid:51820 does not resolve")
+	})
+	if get, _ := h.Device().IpcGet(); strings.Contains(get, "endpoint=") {
+		t.Errorf("the peer has an endpoint:\n%s", get)
+	}
+}

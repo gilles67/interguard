@@ -26,6 +26,10 @@
 # kernel to publish it), with 0.5 s of slack for scheduling, and get it back
 # when the link returns.
 #
+# Endpoints given by host name are resolved by the hub and re-resolved when
+# the name changes: /etc/hosts and /etc/resolv.conf are replaced for that,
+# so this part only runs in the script's own user and mount namespace.
+#
 # Any source address is accepted from a peer. The anti-spoofing recipe of
 # docs/operations.md (nftables) is then tested on t-b, if nft is installed.
 #
@@ -154,6 +158,29 @@ if [[ -z $wggo ]]; then
 	git -C "$repo" archive upstream/master | tar -x -C "$tmp/upstream"
 	(cd "$tmp/upstream" && go build -o "$tmp/wireguard-go" .)
 	wggo=$tmp/wireguard-go
+fi
+
+# --- name resolution -------------------------------------------------------------
+
+# In our own mount namespace, the hub sees our hosts file, and a resolv.conf
+# whose server (127.0.0.1 in the hub's namespace) refuses every query. Done
+# before the hub starts: ip netns exec copies the mounts at that time. Later
+# changes rewrite the files in place.
+dns_test=false
+if [[ ${IG_TEST_UNSHARED:-} == 1 ]]; then
+	bind_file() { # bind_file CONTENT-FILE PATH: PATH shows CONTENT-FILE
+		local target
+		target=$(readlink -f "$2") # resolv.conf may be a link into /run (our tmpfs)
+		if [[ ! -e $target ]]; then
+			mkdir -p "$(dirname "$target")"
+			: >"$target"
+		fi
+		mount --bind "$1" "$target"
+	}
+	printf '127.0.0.1 localhost\n::1 localhost\n' >"$tmp/hosts"
+	printf 'nameserver 127.0.0.1\noptions timeout:1 attempts:1\n' >"$tmp/resolv.conf"
+	chmod 644 "$tmp/hosts" "$tmp/resolv.conf"
+	bind_file "$tmp/hosts" /etc/hosts && bind_file "$tmp/resolv.conf" /etc/resolv.conf && dns_test=true
 fi
 
 # --- underlay -----------------------------------------------------------------
@@ -424,6 +451,39 @@ check "t-c created, up, without carrier" sh -c "ip -n $nsh link show t-c | grep 
 check "t-c has its address" sh -c "ip -n $nsh addr show t-c | grep -q 192.168.40.1/30"
 check "UAPI: remove it" uapi_set "$hub" "public_key=$c_key" remove=true
 check "removing the peer deletes t-c" wait_for eval '! link_exists t-c'
+
+# Endpoints given by host name: peer c, which never answers, so its name is
+# checked again every 30 s.
+if $dns_test; then
+	cp "$tmp/conf.orig" "$conf"
+	wg genkey | wg pubkey >"$tmp/c2.pub"
+	cat >>"$conf" <<EOF
+
+[Peer]
+PublicKey = $(cat "$tmp/c2.pub")
+Endpoint = peer-c.test:51820
+PersistentKeepalive = 1
+Interface = c
+EOF
+	c_endpoint() { wg show "$hub" endpoints | awk -v k="$(cat "$tmp/c2.pub")" '$1 == k { print $2 }'; }
+	check "DNS: reload with a name that does not resolve succeeds" reload
+	check "DNS: t-c created anyway" link_exists t-c
+	check "DNS: warning logged" wait_for grep -q "t-c: warning: endpoint peer-c.test:51820 does not resolve" "$tmp/hub.log"
+	check "DNS: no endpoint yet" test "$(c_endpoint)" = "(none)"
+	check "DNS: unreachable servers said once" wait_secs 15 grep -q "DNS servers in /etc/resolv.conf unreachable from the default VRF" "$tmp/hub.log"
+	printf '10.0.3.3 peer-c.test\n' >>"$tmp/hosts"
+	check "DNS: resolved at a retry" wait_secs 30 eval '[[ $(c_endpoint) == 10.0.3.3:51820 ]]'
+	check "DNS: resolution logged" grep -q "t-c: endpoint peer-c.test:51820 resolved to 10.0.3.3:51820" "$tmp/hub.log"
+	printf '127.0.0.1 localhost\n10.0.3.4 peer-c.test\n' >"$tmp/hosts"
+	check "DNS: new address found (no handshake: checked every 30 s)" wait_secs 45 eval '[[ $(c_endpoint) == 10.0.3.4:51820 ]]'
+	check "DNS: change logged" grep -q "t-c: endpoint peer-c.test:51820 now resolves to 10.0.3.4:51820 (was 10.0.3.3:51820)" "$tmp/hub.log"
+	check "DNS: said only once" test "$(grep -c "DNS servers in /etc/resolv.conf unreachable" "$tmp/hub.log")" = 1
+	cp "$tmp/conf.orig" "$conf"
+	check "DNS: reload without c" reload
+	check "DNS: t-c deleted" wait_for eval '! link_exists t-c'
+else
+	echo "SKIP: endpoints given by host name (needs the script's own mount namespace, not real root)"
+fi
 
 # Stopping the hub deletes the remaining interfaces.
 kill "$hub_pid"

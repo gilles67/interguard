@@ -217,15 +217,16 @@ func main() {
 		infof = log.New(os.Stdout, fmt.Sprintf("INFO: (%s) ", hubName), log.Ldate|log.Ltime).Printf
 	}
 
-	h, err := hub.Start(cfg, hub.Options{Name: hubName, Logger: logger, Infof: infof})
+	wanVRF := processVRF(os.Getpid())
+	h, err := hub.Start(cfg, hub.Options{Name: hubName, Logger: logger, Infof: infof, WANVRF: wanVRF})
 	if err != nil {
 		logger.Errorf("Failed to start hub: %v", err)
 		os.Exit(ExitSetupFailed)
 	}
 
 	logger.Verbosef("Hub started with %d interfaces", len(cfg.Peers))
-	if vrf := processVRF(os.Getpid()); vrf != "" {
-		infof("UDP port %d in WAN VRF %s", cfg.Hub.ListenPort, vrf)
+	if wanVRF != "" {
+		infof("UDP port %d in WAN VRF %s", cfg.Hub.ListenPort, wanVRF)
 	} else {
 		infof("UDP port %d in the default VRF (not started with ip vrf exec)", cfg.Hub.ListenPort)
 	}

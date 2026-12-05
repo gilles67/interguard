@@ -69,11 +69,12 @@ type runningState struct {
 	fwmark     uint32
 	overlayVRF string
 	peers      map[config.Key]peerState
+	handshakes map[config.Key]time.Time // last handshake; zero: never
 }
 
 // parseRunning reads a get=1 reply of a hub.
 func parseRunning(get string) (*runningState, error) {
-	rs := &runningState{peers: map[config.Key]peerState{}}
+	rs := &runningState{peers: map[config.Key]peerState{}, handshakes: map[config.Key]time.Time{}}
 	var (
 		prefix   string
 		key      config.Key
@@ -146,6 +147,14 @@ func parseRunning(get string) (*runningState, error) {
 			cur.keepalive = uint16(num())
 		case "dead_timeout":
 			cur.deadTimeout = time.Duration(num()) * time.Second
+		case "last_handshake_time_sec":
+			if secs := num(); secs > 0 {
+				rs.handshakes[key] = time.Unix(int64(secs), 0)
+			}
+		case "last_handshake_time_nsec":
+			if t := rs.handshakes[key]; !t.IsZero() {
+				rs.handshakes[key] = time.Unix(t.Unix(), int64(num()))
+			}
 		case "interface_name":
 			cur.name = strings.TrimPrefix(v, prefix)
 		case "mtu":
@@ -181,10 +190,11 @@ const (
 // action is one step of a reload, applied as one UAPI transaction.
 type action struct {
 	kind    actionKind
-	desc    string // what it does, for the log
-	uapi    string // set=1 lines, without the final blank line
-	removes string // interface name it deletes, if any
-	creates string // interface name it creates, if any
+	key     config.Key // the peer added, for actAdd
+	desc    string     // what it does, for the log
+	uapi    string     // set=1 lines, without the final blank line
+	removes string     // interface name it deletes, if any
+	creates string     // interface name it creates, if any
 	vrfs    []string
 }
 
@@ -216,7 +226,10 @@ func fixedFieldsChanged(old, new *config.Config) []string {
 // with the running state, so that a setting changed live through UAPI is
 // brought back to the file. Both give the same result for a setting that
 // was not changed live.
-func planReload(old, new *config.Config, run *runningState, resolve resolveFunc) (*reloadPlan, error) {
+//
+// An Endpoint given by host name is not resolved here: the resolver does it
+// after the reload, so that a DNS problem never fails a reload.
+func planReload(old, new *config.Config, run *runningState) *reloadPlan {
 	plan := &reloadPlan{}
 	newPeers := map[config.Key]*config.Peer{}
 	for i := range new.Peers {
@@ -269,11 +282,7 @@ func planReload(old, new *config.Config, run *runningState, resolve resolveFunc)
 			if op != nil {
 				desc += " (it had been removed outside the config file)"
 			}
-			a, err := addAction(p, resolve, desc)
-			if err != nil {
-				return nil, err
-			}
-			adds = append(adds, a)
+			adds = append(adds, addAction(p, desc))
 			continue
 		}
 		if rs.name != want.name {
@@ -283,11 +292,7 @@ func planReload(old, new *config.Config, run *runningState, resolve resolveFunc)
 			}
 			removes = append(removes, removeAction(p.PublicKey, prefix, rs,
 				fmt.Sprintf("%s: interface recreated (%s), removing the peer", prefix+rs.name, old)))
-			a, err := addAction(p, resolve, fmt.Sprintf("%s: interface recreated (%s), adding the peer", p.Name, old))
-			if err != nil {
-				return nil, err
-			}
-			adds = append(adds, a)
+			adds = append(adds, addAction(p, fmt.Sprintf("%s: interface recreated (%s), adding the peer", p.Name, old)))
 			continue
 		}
 
@@ -306,13 +311,12 @@ func planReload(old, new *config.Config, run *runningState, resolve resolveFunc)
 		// with the running state was made live.
 		ofile := func(f func(s peerState) bool) bool { return op == nil || f(stateOf(op)) }
 		if op == nil || op.Endpoint != p.Endpoint {
-			if p.Endpoint != "" {
-				ep, err := resolveEndpoint(p.Endpoint, resolve)
-				if err != nil {
-					return nil, fmt.Errorf("interface %s: unable to resolve endpoint %s: %w", p.Name, p.Endpoint, err)
-				}
-				field("Endpoint", true, "endpoint", ep.String())
-			} else if op != nil {
+			switch {
+			case isHostEndpoint(p.Endpoint):
+				changed = append(changed, "Endpoint (resolved next)")
+			case p.Endpoint != "":
+				field("Endpoint", true, "endpoint", p.Endpoint)
+			case op != nil:
 				// UAPI cannot clear an endpoint: the peer keeps the last one.
 				changed = append(changed, "Endpoint (removed: the last endpoint is kept until a restart)")
 			}
@@ -386,7 +390,7 @@ func planReload(old, new *config.Config, run *runningState, resolve resolveFunc)
 	}
 
 	plan.actions = slices.Concat(removes, devAction, changes, adds)
-	return plan, nil
+	return plan
 }
 
 func removeAction(k config.Key, prefix string, rs peerState, desc string) action {
@@ -397,16 +401,14 @@ func removeAction(k config.Key, prefix string, rs peerState, desc string) action
 	return a
 }
 
-func addAction(p *config.Peer, resolve resolveFunc, desc string) (action, error) {
+func addAction(p *config.Peer, desc string) action {
 	var b strings.Builder
-	if err := writePeer(&b, p, resolve); err != nil {
-		return action{}, err
-	}
-	a := action{kind: actAdd, desc: desc, uapi: b.String(), creates: p.Name}
+	writePeer(&b, p)
+	a := action{kind: actAdd, key: p.PublicKey, desc: desc, uapi: b.String(), creates: p.Name}
 	if !p.VRFInherited && p.VRF != "" {
 		a.vrfs = []string{p.VRF}
 	}
-	return a, nil
+	return a
 }
 
 // summary describes a plan in one line.

@@ -75,11 +75,7 @@ func planText(p *reloadPlan) string {
 
 func mustPlan(t *testing.T, old, new *config.Config, run *runningState) *reloadPlan {
 	t.Helper()
-	p, err := planReload(old, new, run, fakeResolve)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return p
+	return planReload(old, new, run)
 }
 
 func checkPlan(t *testing.T, oldText, newText, want string) *reloadPlan {
@@ -329,12 +325,27 @@ func TestReloadFixedFields(t *testing.T) {
 	}
 }
 
-func TestReloadUnresolvable(t *testing.T) {
-	old := rlConfig(t, rlHub+rlParis)
-	new := rlConfig(t, rlHub+strings.Replace(rlParis, "203.0.113.10:51820", "unknown.example.com:51820", 1))
-	if _, err := planReload(old, new, runningAs(old), fakeResolve); err == nil ||
-		!strings.Contains(err.Error(), "interface w1-paris: unable to resolve endpoint unknown.example.com:51820") {
-		t.Errorf("error = %v", err)
+func TestReloadHostEndpoint(t *testing.T) {
+	// A host name is never resolved by the plan: the resolver sets it after
+	// the reload, so a DNS problem never fails a reload.
+	host := strings.Replace(rlParis, "203.0.113.10:51820", "vpn.example.com:51820", 1)
+	p := checkPlan(t, rlHub+rlParis, rlHub+host, "# w1-paris: changed Endpoint (resolved next)\n")
+	if p.actions[0].uapi != "" {
+		t.Errorf("UAPI lines: %q", p.actions[0].uapi)
+	}
+	// Back to an address: set by the plan.
+	checkPlan(t, rlHub+host, rlHub+rlParis, "# w1-paris: changed Endpoint\npublic_key="+parisHex+"\nendpoint=203.0.113.10:51820\n")
+	// A new peer with a host name: created without endpoint.
+	p = checkPlan(t, rlHub+rlLyon, rlHub+rlLyon+host, `# w1-paris: added
+public_key=`+parisHex+`
+persistent_keepalive_interval=25
+dead_timeout=80
+mtu=1420
+address=10.255.1.0/31
+interface_name=paris
+`)
+	if p.actions[0].key.String() != "q/fHJtlDQ446VMIOXW1kulWKkJ3Q4ulH05MhdL1Bgvs=" {
+		t.Errorf("added key %v", p.actions[0].key)
 	}
 }
 

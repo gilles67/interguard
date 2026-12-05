@@ -143,7 +143,7 @@ At least one per file.
 | `PublicKey` | Required. Remote public key. Must be unique within a hub, and differ from the hub's own key. |
 | `PresharedKey` | Optional, as in WireGuard (`wg genpsk`). |
 | `PresharedKeyFile` | Path of a file holding the preshared key, instead of `PresharedKey`: see [Key files](#key-files). |
-| `Endpoint` | Optional remote `host:port` (`[addr]:port` for IPv6). Roaming works as in WireGuard. |
+| `Endpoint` | Optional remote `host:port` (`[addr]:port` for IPv6). Roaming works as in WireGuard. A host name is resolved by the hub, in the background: one that does not resolve never stops the hub (see below). |
 | `PersistentKeepalive` | Optional, in seconds, or `off` (default). Recommended for fast carrier detection, see below. |
 | `DeadTimeout` | Optional, in seconds, or `off`. How long the peer may stay silent before its interface loses carrier. Must be longer than `PersistentKeepalive`. Default: `PersistentKeepalive` × 3 + 5 s, or `off` without `PersistentKeepalive`. |
 | `Interface` | Required. Interface name, appended to the hub `Prefix` (`w1-` + `paris` = `w1-paris`). |
@@ -231,6 +231,30 @@ cd /etc/interguard
 Keep key files in `/etc/interguard/`, mode `600`, owned by root. `interguard check` warns
 otherwise (see [Validation](#validation)). Error messages and `check` output never show
 key material.
+
+### Endpoints given by host name
+
+An `Endpoint` such as `vpn.paris.example.com:51820` is resolved by the hub, like
+wireguard-tools' `reresolve-dns.sh` would:
+
+- At startup and on reload, the peer is created at once; a name that does not resolve is
+  logged as a warning, and the peer has no endpoint until it does (it still answers when
+  the remote side starts the handshake). The name is retried after 5 s, then after twice
+  as long each time, up to every 2 minutes.
+- Once resolved, the name is checked every 30 seconds while the peer has had no handshake
+  for 135 seconds (or never): when it points to a new address, the endpoint is updated and
+  the change logged. A peer with a recent handshake is left alone, so a peer that roamed
+  keeps its endpoint.
+- An address (`203.0.113.10:51820`) is set once and never touched. A reload that changes
+  the `Endpoint` line starts over with the new value.
+- `interguard check` does not resolve names: it may run before the network is up.
+
+The hub runs in its WAN VRF (`ip vrf exec`), so **its DNS queries go through the WAN VRF**.
+The binary is static: it reads `/etc/resolv.conf` and `/etc/hosts` itself, without
+glibc or systemd-resolved. A server it cannot reach from the WAN VRF, such as
+systemd-resolved's `127.0.0.53`, never answers; the hub then logs `DNS servers in
+/etc/resolv.conf unreachable from VRF vrf-wan1` once. Use a resolver reachable in each WAN
+VRF, or addresses; see [multi-wan.md](multi-wan.md#dns-and-the-wan-vrf).
 
 ### Carrier and liveness
 

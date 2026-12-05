@@ -399,6 +399,13 @@ The two sides have not agreed on a session yet. In order:
    common cause.
 2. **Who knows whom.** At least one side needs an `Endpoint` that the other can be reached
    at. A site behind NAT must have the hub as its `Endpoint`, with `PersistentKeepalive`.
+   With a host name as `Endpoint`, check that it resolved: the journal says
+   `endpoint ... resolved to ...`, or `warning: endpoint ... does not resolve`, and
+   `wg show wan1 endpoints` shows `(none)` for that peer until it does. If the journal also
+   says `DNS servers in /etc/resolv.conf unreachable from VRF vrf-wan1`, the hub, which
+   runs in its WAN VRF, cannot reach the DNS servers (systemd-resolved's `127.0.0.53` is
+   the usual case): use a resolver reachable from each WAN VRF, or addresses as endpoints
+   (see [multi-wan.md](multi-wan.md#dns-and-the-wan-vrf)).
 3. **Packets reach the hub.** Watch UDP on the WAN interface while the site retries
    (every 5 seconds):
 

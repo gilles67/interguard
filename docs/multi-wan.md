@@ -229,6 +229,43 @@ When WAN 1 fails upstream (the hub's link stays up):
 The bench measures it (`tests/bgp/run.sh --scenario multiwan`): about 1 s to move to WAN 2,
 4 s for carrier with `DeadTimeout = 3`, and about 2 s to return to WAN 1.
 
+## DNS and the WAN VRF
+
+A hub runs inside its WAN VRF, so everything it sends, DNS queries included, goes through
+that WAN. This matters when an `Endpoint` is a host name: the hub resolves it itself
+(statically linked, it reads `/etc/resolv.conf` directly) and resolves it again when the
+site stops answering, to follow a site whose address changed.
+
+A DNS server that is only reachable from another VRF does not answer the hub:
+
+- `127.0.0.53` (systemd-resolved) listens on the loopback of the default VRF;
+- a resolver on the LAN or in `vrf-core` is not routed from `vrf-wan1`.
+
+The hub then logs, once:
+
+```
+INFO: (wan1) ... warning: DNS servers in /etc/resolv.conf unreachable from VRF vrf-wan1 (...)
+```
+
+and keeps retrying; peers whose name never resolved have no endpoint and only come up
+when the site starts the handshake. Fixes, in order of preference:
+
+1. **Addresses instead of names** in `Endpoint`, when the sites have fixed addresses. Nothing
+   to resolve, nothing to break.
+2. **A resolver reachable in each WAN VRF**: in `/etc/resolv.conf`, public or ISP resolvers
+   (`nameserver 9.9.9.9`, `nameserver 1.1.1.1`), which each hub reaches through its own
+   WAN's default route. With systemd-resolved, point `/etc/resolv.conf` at
+   `/run/systemd/resolve/resolv.conf` (the upstream servers) instead of the stub
+   (`127.0.0.53`), and make sure those servers are routed in each WAN VRF.
+3. Check from the WAN VRF, as the hub does, with the servers of `/etc/resolv.conf`
+   (`dig` reads it like the hub; `getent` or `ping` may go through systemd-resolved
+   instead and prove nothing):
+
+   ```sh
+   ip vrf exec vrf-wan1 dig vpn.paris.example.com
+   ip vrf exec vrf-wan1 dig @9.9.9.9 vpn.paris.example.com     # one given server
+   ```
+
 ## Troubleshooting
 
 | Symptom | Check |
@@ -241,4 +278,5 @@ The bench measures it (`tests/bgp/run.sh --scenario multiwan`): about 1 s to mov
 | No handshake on one WAN | `ss -uanp \| grep 51820` must show `0.0.0.0%vrf-wanN:51820` for each hub; `ip route show vrf vrf-wanN` needs a default route; `ip route get <site address> vrf vrf-wanN` must leave through that WAN; firewall rules on that WAN |
 | Interfaces stay `NO-CARRIER` | `interguard status` gives the reason; no handshake yet means the endpoint or the remote's keys; `nothing received` means the remote sends no keepalives (`PersistentKeepalive` on the remote side) |
 | Sessions up but traffic on the wrong WAN | `show bgp vrf vrf-core ipv4 unicast PREFIX` on the hub and on the site: local-preference and AS path of each path |
+| `DNS servers in /etc/resolv.conf unreachable from VRF vrf-wanN`, or a peer `does not resolve` | the hub's DNS goes through its WAN VRF: see [DNS and the WAN VRF](#dns-and-the-wan-vrf) |
 | BGP in vrf-core never establishes | `vtysh -c 'show bgp vrf vrf-core summary'`; the peer interfaces must be in `vrf-core` (`ip -d link show w1-paris` shows `vrf_slave`); `ping -I vrf-core <site tunnel address>` |

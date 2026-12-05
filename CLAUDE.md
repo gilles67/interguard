@@ -91,6 +91,11 @@ Landed so far:
   UAPI changes are reverted. `interguard reload HUB` signals the PID of the lock file and
   waits for `/run/interguard/HUB.reload`; the unit's `ExecReload` runs it.
 
+- `hub/resolver.go`: endpoints given by host name are resolved in the background (one
+  goroutine per hub; backoff 5 s to 2 min, then a check every 30 s while the last handshake
+  is older than 135 s); a state machine ticked with an injectable clock and resolver.
+  `writePeer` and `planReload` only write literal endpoints. DNS goes through the WAN VRF.
+
 Not done yet: `igctl`. Next steps up to 1.0.0 are in
 [`docs/roadmap.md`](docs/roadmap.md).
 

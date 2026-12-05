@@ -6,8 +6,6 @@
 package hub
 
 import (
-	"errors"
-	"net"
 	"strings"
 	"testing"
 
@@ -43,25 +41,13 @@ Interface = nice
 VRF = off
 `
 
-// fakeResolve resolves every name to 203.0.113.10, in the 16-byte form
-// returned by the real resolver.
-func fakeResolve(network, address string) (*net.UDPAddr, error) {
-	host, _, _ := net.SplitHostPort(address)
-	if host == "unknown.example.com" {
-		return nil, errors.New("no such host")
-	}
-	return &net.UDPAddr{IP: net.ParseIP("203.0.113.10"), Port: 51820}, nil
-}
-
 func TestUAPIConfig(t *testing.T) {
 	cfg, err := config.Parse(strings.NewReader(testConfig), "test.conf")
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := uapiConfig(cfg, fakeResolve)
-	if err != nil {
-		t.Fatal(err)
-	}
+	got := uapiConfig(cfg)
+	// paris's endpoint is a host name: left to the resolver.
 	want := `private_key=ae38e74827cb4ff1b3ea4d72fa17c5d6e3c28783cfeba73fc1c126b1897cfcff
 listen_port=51820
 fwmark=16
@@ -70,7 +56,6 @@ prefix=w1-
 overlay_vrf=vrf-core
 public_key=abf7c726d943438e3a54c20e5d6d64ba558a909dd0e2e947d3932174bd4182fb
 preshared_key=6d0aa760a991ee46afc9b7ecde55f1b4d48436d9df406015244137599fc6c98c
-endpoint=203.0.113.10:51820
 persistent_keepalive_interval=25
 dead_timeout=80
 mtu=1380
@@ -93,16 +78,5 @@ interface_name=nice
 `
 	if got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
-	}
-}
-
-func TestUAPIConfigUnresolvable(t *testing.T) {
-	cfg, err := config.Parse(strings.NewReader(strings.Replace(testConfig, "vpn.example.com", "unknown.example.com", 1)), "test.conf")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = uapiConfig(cfg, fakeResolve)
-	if err == nil || !strings.Contains(err.Error(), "interface w1-paris: unable to resolve endpoint unknown.example.com:51820") {
-		t.Errorf("error = %v", err)
 	}
 }

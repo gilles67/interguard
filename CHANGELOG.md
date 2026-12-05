@@ -39,6 +39,13 @@ All notable changes to InterGuard are listed here. The format follows
 
 ### Changed
 
+- **An `Endpoint` host name that does not resolve no longer stops the hub** (at startup or
+  on reload): the peer is created without endpoint, and the name is retried in the
+  background (5 s, doubling, up to 2 min). Resolved names are checked again every 30 s
+  while the peer has no recent handshake, and the endpoint follows a changed address, as
+  wireguard-tools' `reresolve-dns.sh` does. The hub says once when no DNS server answers
+  from its WAN VRF (for example systemd-resolved's `127.0.0.53`); see
+  `docs/multi-wan.md`, "DNS and the WAN VRF".
 - A change of the config file no longer needs a restart: use `systemctl reload` (see
   `docs/operations.md`, "Changing the configuration"). The packages run
   `systemctl daemon-reload` so that systemd sees the unit's new `ExecReload`; after

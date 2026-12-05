@@ -28,6 +28,9 @@ type Hub struct {
 	name   string
 	logger *device.Logger
 	infof  func(format string, args ...any)
+	res    *resolver // endpoints given by host name
+	stop   chan struct{}
+	once   sync.Once
 
 	reloadMu sync.Mutex     // serializes reloads
 	cfg      *config.Config // the config the hub runs, guarded by reloadMu
@@ -42,6 +45,8 @@ type Options struct {
 	// Infof receives state changes worth showing by default, such as carrier
 	// changes. Nil: Logger.Verbosef.
 	Infof func(format string, args ...any)
+	// WANVRF is the VRF the hub runs in, for DNS messages. Empty: default.
+	WANVRF string
 }
 
 // Start creates the device and configures it through UAPI, the same path as
@@ -58,10 +63,7 @@ func Start(cfg *config.Config, opts Options) (*Hub, error) {
 	if err := checkFreeNames(cfg); err != nil {
 		return nil, err
 	}
-	uapi, err := uapiConfig(cfg, net.ResolveUDPAddr)
-	if err != nil {
-		return nil, err
-	}
+	uapi := uapiConfig(cfg)
 
 	dev := device.NewDevice(nil, conn.NewDefaultBind(), logger)
 	dev.SetInterfaceManager(newLinkManager(infof))
@@ -78,7 +80,45 @@ func Start(cfg *config.Config, opts Options) (*Hub, error) {
 	if name == "" {
 		name = "HUB"
 	}
-	return &Hub{dev: dev, name: name, logger: logger, infof: infof, cfg: cfg}, nil
+	h := &Hub{dev: dev, name: name, logger: logger, infof: infof, cfg: cfg, stop: make(chan struct{})}
+
+	// Endpoints given by host name are resolved in the background: a name
+	// that does not resolve never stops the hub.
+	h.res = newResolver(devEndpoints{dev}, net.ResolveUDPAddr, time.Now, infof, opts.WANVRF)
+	fresh := map[config.Key]bool{}
+	for _, p := range cfg.Peers {
+		fresh[p.PublicKey] = true
+	}
+	h.res.sync(cfg, fresh)
+	go h.res.run(h.stop)
+	go func() {
+		<-dev.Wait()
+		h.stopResolver()
+	}()
+	return h, nil
+}
+
+func (h *Hub) stopResolver() { h.once.Do(func() { close(h.stop) }) }
+
+// devEndpoints gives the resolver access to the device through UAPI.
+type devEndpoints struct{ dev *device.Device }
+
+func (d devEndpoints) handshakes() (map[config.Key]time.Time, error) {
+	get, err := d.dev.IpcGet()
+	if err != nil {
+		return nil, unwrapIPC(err)
+	}
+	rs, err := parseRunning(get)
+	if err != nil {
+		return nil, err
+	}
+	return rs.handshakes, nil
+}
+
+func (d devEndpoints) setEndpoint(k config.Key, ep netip.AddrPort) error {
+	// update_only: a peer removed meanwhile is not created again.
+	err := d.dev.IpcSet("public_key=" + hex.EncodeToString(k[:]) + "\nupdate_only=true\nendpoint=" + ep.String() + "\n")
+	return unwrapIPC(err)
 }
 
 // unwrapIPC drops the "IPC error -22: " prefix of UAPI errors.
@@ -111,10 +151,7 @@ func (h *Hub) Reload(cfg *config.Config) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	plan, err := planReload(h.cfg, cfg, run, net.ResolveUDPAddr)
-	if err != nil {
-		return "", fmt.Errorf("%w; nothing changed", err)
-	}
+	plan := planReload(h.cfg, cfg, run)
 	if err := checkReload(plan); err != nil {
 		return "", fmt.Errorf("%w; nothing changed", err)
 	}
@@ -134,6 +171,13 @@ func (h *Hub) Reload(cfg *config.Config) (string, error) {
 		h.infof("reload: %s", a.desc)
 	}
 	h.cfg = cfg
+	fresh := map[config.Key]bool{}
+	for _, a := range plan.actions {
+		if a.kind == actAdd {
+			fresh[a.key] = true
+		}
+	}
+	h.res.sync(cfg, fresh) // resolves new and changed host names now
 	return plan.summary(), nil
 }
 
@@ -164,7 +208,10 @@ func (h *Hub) Device() *device.Device { return h.dev }
 func (h *Hub) Wait() chan struct{} { return h.dev.Wait() }
 
 // Close stops the hub and deletes its interfaces.
-func (h *Hub) Close() { h.dev.Close() }
+func (h *Hub) Close() {
+	h.stopResolver()
+	h.dev.Close()
+}
 
 // resolveFunc resolves a "host:port" endpoint, like net.ResolveUDPAddr.
 type resolveFunc func(network, address string) (*net.UDPAddr, error)
@@ -172,8 +219,8 @@ type resolveFunc func(network, address string) (*net.UDPAddr, error)
 // uapiConfig builds the whole UAPI "set" configuration of the hub, its
 // interfaces included. In each peer, interface_name comes last, so that the
 // interface is created with its MTU, VRF and addresses. Endpoints with a host
-// name are resolved here, since the device only accepts IP addresses.
-func uapiConfig(cfg *config.Config, resolve resolveFunc) (string, error) {
+// name are left to the resolver.
+func uapiConfig(cfg *config.Config) string {
 	var b strings.Builder
 	line := func(key, value string) {
 		b.WriteString(key)
@@ -189,17 +236,16 @@ func uapiConfig(cfg *config.Config, resolve resolveFunc) (string, error) {
 	line("prefix", cfg.Hub.Prefix)
 	line("overlay_vrf", cfg.Hub.OverlayVRF)
 	for i := range cfg.Peers {
-		if err := writePeer(&b, &cfg.Peers[i], resolve); err != nil {
-			return "", err
-		}
+		writePeer(&b, &cfg.Peers[i])
 	}
-	return b.String(), nil
+	return b.String()
 }
 
 // writePeer writes the UAPI lines that create a peer and its interface.
 // interface_name comes last, so that the interface is created with its MTU,
-// VRF and addresses.
-func writePeer(b *strings.Builder, p *config.Peer, resolve resolveFunc) error {
+// VRF and addresses. An Endpoint given by host name is left out: the
+// resolver sets it.
+func writePeer(b *strings.Builder, p *config.Peer) {
 	line := func(key, value string) {
 		b.WriteString(key)
 		b.WriteByte('=')
@@ -210,12 +256,8 @@ func writePeer(b *strings.Builder, p *config.Peer, resolve resolveFunc) error {
 	if !p.PresharedKey.IsZero() {
 		line("preshared_key", hex.EncodeToString(p.PresharedKey[:]))
 	}
-	if p.Endpoint != "" {
-		ep, err := resolveEndpoint(p.Endpoint, resolve)
-		if err != nil {
-			return fmt.Errorf("interface %s: unable to resolve endpoint %s: %w", p.Name, p.Endpoint, err)
-		}
-		line("endpoint", ep.String())
+	if p.Endpoint != "" && !isHostEndpoint(p.Endpoint) {
+		line("endpoint", p.Endpoint)
 	}
 	line("persistent_keepalive_interval", fmt.Sprint(p.PersistentKeepalive))
 	line("dead_timeout", fmt.Sprint(int(p.DeadTimeout/time.Second)))
@@ -231,7 +273,6 @@ func writePeer(b *strings.Builder, p *config.Peer, resolve resolveFunc) error {
 		line("vrf", p.VRF)
 	}
 	line("interface_name", p.Interface)
-	return nil
 }
 
 // resolveEndpoint turns "host:port" into an IP address and port. IPv4
