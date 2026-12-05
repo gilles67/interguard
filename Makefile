@@ -1,11 +1,11 @@
 # InterGuard Makefile.
 #
-#   make              build ./interguard for this machine (static)
+#   make              build ./interguard and ./igctl for this machine (static)
 #   make test         unit tests
 #   make lint         gofmt, go vet, staticcheck
 #   make dist         static binaries for linux/amd64 and linux/arm64 in dist/
 #   make package      .deb and .rpm packages in dist/ (needs goreleaser)
-#   make install      install the binary, the systemd unit and /etc/interguard
+#   make install      install both binaries, the systemd unit and /etc/interguard
 #   make clean
 #
 # The version comes from the last v* git tag (`git describe`), without the
@@ -44,6 +44,7 @@ all: build
 
 build:
 	$(GOBUILD) -o interguard .
+	$(GOBUILD) -o igctl ./cmd/igctl
 
 test:
 	$(GO) test ./...
@@ -60,11 +61,13 @@ lint:
 dist:
 	@mkdir -p dist
 	@set -e; for p in $(DIST_PLATFORMS); do \
-		os=$${p%/*}; arch=$${p#*/}; out=dist/interguard-$(VERSION)-$$os-$$arch; \
-		echo "building $$out"; \
-		GOOS=$$os GOARCH=$$arch $(GOBUILD) -o $$out .; \
+		os=$${p%/*}; arch=$${p#*/}; \
+		for cmd in interguard:. igctl:./cmd/igctl; do \
+			out=dist/$${cmd%%:*}-$(VERSION)-$$os-$$arch; echo "building $$out"; \
+			GOOS=$$os GOARCH=$$arch $(GOBUILD) -o $$out $${cmd#*:}; \
+		done; \
 	done
-	cd dist && sha256sum interguard-$(VERSION)-* > interguard-$(VERSION).sha256sums
+	cd dist && sha256sum interguard-$(VERSION)-* igctl-$(VERSION)-* > interguard-$(VERSION).sha256sums
 	@cat dist/interguard-$(VERSION).sha256sums
 
 # Local packages, without publishing anything (see .goreleaser.yaml).
@@ -77,6 +80,7 @@ package:
 install: build
 	install -v -d "$(DESTDIR)$(BINDIR)"
 	install -v -m 0755 interguard "$(DESTDIR)$(BINDIR)/interguard"
+	install -v -m 0755 igctl "$(DESTDIR)$(BINDIR)/igctl"
 	@$(MAKE) install-systemd
 	install -v -d -m 0700 "$(DESTDIR)$(SYSCONFDIR)/interguard"
 	install -v -m 0600 contrib/packaging/hub.conf.example "$(DESTDIR)$(SYSCONFDIR)/interguard/hub.conf.example"

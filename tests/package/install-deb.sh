@@ -45,12 +45,12 @@ check() { # check DESCRIPTION COMMAND...
 in_ct() { "$ENGINE" exec "$NAME" "$@"; }
 in_sh() { "$ENGINE" exec "$NAME" sh -c "$1"; }
 
-echo "Building the test image from $IMAGE (systemd, iproute2, wireguard-tools)..."
+echo "Building the test image from $IMAGE (systemd)..."
 "$ENGINE" build -q -t "$TAG" -f - "$REPO_DIR/tests/package" >/dev/null <<EOT
 FROM $IMAGE
 ENV DEBIAN_FRONTEND=noninteractive
 # Package lists are kept: apt must find the package's dependencies.
-RUN apt-get update && apt-get install -y -q --no-install-recommends systemd systemd-sysv dbus wireguard-tools
+RUN apt-get update && apt-get install -y -q --no-install-recommends systemd systemd-sysv dbus
 CMD ["/sbin/init"]
 EOT
 
@@ -76,6 +76,9 @@ check "iproute2 was pulled in as a dependency (before: $had_iproute)" in_ct dpkg
 check "interguard version" in_ct interguard version
 in_ct interguard version | sed 's/^/           /'
 check "the binary is static" in_sh '! ldd /usr/bin/interguard'
+check "igctl version" in_ct igctl version
+check "igctl is static" in_sh '! ldd /usr/bin/igctl'
+check "wireguard-tools is not installed" in_sh '! command -v wg'
 check "systemctl cat interguard@" in_ct systemctl cat interguard@.service
 in_ct systemctl cat interguard@.service | sed -n '1,3p' | sed 's/^/           /'
 check "the unit passes systemd-analyze verify" in_ct systemd-analyze verify /usr/lib/systemd/system/interguard@.service
@@ -89,8 +92,8 @@ check "copyright installed, NOTICE in the package" in_sh \
 check "no hub was started by the install" in_sh '[ -z "$(systemctl list-units --plain --no-legend "interguard@*")" ]'
 
 # A real hub, from the packaged example with fresh keys, without a WAN VRF.
-in_sh 'cd /etc/interguard && sed -e "s|<hub private key>|$(wg genkey)|" \
-	-e "s|<public key of the paris site>|$(wg genkey | wg pubkey)|" hub.conf.example >test.conf && chmod 600 test.conf'
+in_sh 'cd /etc/interguard && sed -e "s|<hub private key>|$(igctl genkey)|" \
+	-e "s|<public key of the paris site>|$(igctl genkey | igctl pubkey)|" hub.conf.example >test.conf && chmod 600 test.conf'
 check "interguard check on the example" in_ct interguard check /etc/interguard/test.conf
 check "systemctl enable --now interguard@test" in_ct systemctl enable --now interguard@test
 sleep 2
@@ -98,7 +101,9 @@ check "interguard@test is active" in_ct systemctl is-active interguard@test
 check "interface w1-paris created" in_ct ip link show w1-paris
 check "interguard status test" in_ct interguard status test
 in_ct interguard status test | sed 's/^/           /'
-check "journalctl shows the hub's log" in_sh 'journalctl -u interguard@test --no-pager | grep -q "UDP port"'
+check "igctl show test" in_sh 'igctl show test | grep -q "interface: w1-paris"'
+in_ct igctl show test | sed 's/^/           /'
+check "journalctl shows the hub's log" in_sh 'journalctl -u interguard@test --no-pager | grep -q "INFO: hub started hub=test "'
 check "systemctl stop removes the interface" in_sh 'systemctl stop interguard@test && ! ip link show w1-paris'
 
 # Upgrade path: reinstalling the same package must not start anything.

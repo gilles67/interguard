@@ -20,6 +20,19 @@ builds:
       - -s -w -X main.Version={{ .Version }} -X main.Commit={{ .ShortCommit }} -X main.Date={{ .CommitDate }}
     # Same commit, same binary: file times come from the commit.
     mod_timestamp: "{{ .CommitTimestamp }}"
+  # igctl: keys, state, live changes; same flags. Archives and packages
+  # include every build.
+  - id: igctl
+    main: ./cmd/igctl
+    binary: igctl
+    env:
+      - CGO_ENABLED=0 # static binary
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X main.Version={{ .Version }} -X main.Commit={{ .ShortCommit }} -X main.Date={{ .CommitDate }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
 
 archives:
   - id: tarballs
@@ -55,10 +68,7 @@ nfpms:
     bindir: /usr/bin
     dependencies:
       - iproute2 # ip vrf exec, used by interguard@.service
-    # Not needed to run, but used to generate keys (wg genkey) and inspect
-    # hubs (wg show).
-    suggests:
-      - wireguard-tools
+    # No wireguard-tools: igctl generates keys and shows hubs.
     overrides:
       rpm:
         dependencies:
