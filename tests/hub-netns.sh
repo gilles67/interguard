@@ -23,13 +23,14 @@
 # kernel to publish it), with 0.5 s of slack for scheduling, and get it back
 # when the link returns.
 #
-# Any source address is accepted from a peer.
+# Any source address is accepted from a peer. The anti-spoofing recipe of
+# docs/operations.md (nftables) is then tested on t-b, if nft is installed.
 #
 # Usage: tests/hub-netns.sh [INTERGUARD [WIREGUARD-GO]]
 #
 # Without arguments, interguard is built from this tree and wireguard-go from
 # the upstream/master branch (git remote "upstream"). Needs Go, wg (from
-# wireguard-tools), ip and ping. Run as root, or as a normal user if user
+# wireguard-tools), ip and ping; nft (nftables) is optional. Run as root, or as a normal user if user
 # namespaces are enabled: the script then re-executes itself with
 # `unshare -Urnm`, so nothing on the host is touched.
 
@@ -256,6 +257,41 @@ nh ip route add 10.99.0.1/32 dev t-a
 nh ip route add 10.99.0.2/32 dev t-b vrf vrf-core
 check "any source accepted from a" na $ping4 -I 10.99.0.1 192.168.10.1
 check "any source accepted from b" nb $ping4 -I 10.99.0.2 192.168.20.1
+
+# Anti-spoofing with nftables, the recipe of docs/operations.md on t-b (in a
+# VRF, as on a real router): only sources in the set get through.
+nft=$(PATH=$PATH:/usr/sbin:/sbin command -v nft || true)
+if [[ -n $nft ]]; then
+	nh "$nft" -f - <<'EOF'
+table inet antispoof {
+	set b_v4 {
+		type ipv4_addr
+		flags interval
+		elements = { 192.168.20.2 }
+	}
+	set b_v6 {
+		type ipv6_addr
+		flags interval
+		elements = { fe80::/64 }
+	}
+	chain prerouting {
+		type filter hook prerouting priority raw; policy accept;
+		iifname "t-b" ip saddr != @b_v4 counter drop
+		iifname "t-b" ip6 saddr != @b_v6 counter drop
+	}
+}
+EOF
+	check "nftables: source in the set accepted from b" nb $ping4 192.168.20.1
+	check "nftables: IPv6 link-local accepted from b" nb $ping6 fe80::1%wgb
+	check_not "nftables: source 10.99.0.2 dropped from b" nb $ping4 -I 10.99.0.2 192.168.20.1
+	check "nftables: drop counted" sh -c "ip netns exec $nsh '$nft' list chain inet antispoof prerouting | grep -E 'ip saddr != @b_v4 counter packets [1-9]'"
+	check "nftables: a not affected" na $ping4 -I 10.99.0.1 192.168.10.1
+	nh "$nft" add element inet antispoof b_v4 '{ 10.99.0.2 }'
+	check "nftables: source accepted once added to the set" nb $ping4 -I 10.99.0.2 192.168.20.1
+	nh "$nft" delete table inet antispoof
+else
+	echo "SKIP: nftables anti-spoofing recipe (nft not found)"
+fi
 
 # Removing a peer deletes its interface only.
 wg set "$hub" peer "$(cat "$tmp/a.pub")" remove

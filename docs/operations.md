@@ -206,6 +206,69 @@ wg show wan1                 # keys, endpoints, handshakes, transfer (wireguard-
 ip -br link show | grep w1-  # LOWER_UP: carrier; NO-CARRIER: tunnel down
 ```
 
+## Anti-spoofing
+
+A hub delivers every packet it receives from a peer on that peer's interface, whatever its
+source address: BGP may send any prefix over any tunnel, and during a failover a site may
+carry traffic of another site. So the hub itself does not check source addresses (until
+0.2.0, `AllowedIPs` in `[Peer]` did; it is now refused).
+
+To drop spoofed sources, filter on each peer interface with nftables. This example accepts
+from `w1-paris` only the sources in two sets and drops the rest, before routing and
+connection tracking:
+
+```
+# /etc/nftables.d/interguard-antispoof.nft (include it from /etc/nftables.conf)
+table inet antispoof {
+	set paris_v4 {
+		type ipv4_addr
+		flags interval
+		elements = { 10.255.1.1, 10.20.0.0/16 }
+	}
+	set paris_v6 {
+		type ipv6_addr
+		flags interval
+		elements = { fe80::/64, 2001:db8:20::/48 }
+	}
+	chain prerouting {
+		type filter hook prerouting priority raw; policy accept;
+		iifname "w1-paris" ip saddr != @paris_v4 counter drop
+		iifname "w1-paris" ip6 saddr != @paris_v6 counter drop
+	}
+}
+```
+
+```sh
+nft -f /etc/nftables.d/interguard-antispoof.nft
+nft list chain inet antispoof prerouting           # the counters show what is dropped
+nft add element inet antispoof paris_v4 '{ 10.21.0.0/16 }'    # change the set live
+```
+
+- **What goes in the sets is up to you.** Put the site's tunnel address, the IPv6
+  link-local range (BGP unnumbered, link-local next hops), and the prefixes the site may
+  send from. Keep them in step with the BGP policy: the prefixes you accept from that
+  neighbor (its prefix list) are the natural source, and a script can fill the sets from
+  it. If a site may carry the traffic of other sites during a failover, their prefixes
+  belong in its set too, or that traffic is dropped.
+- **One set pair and two rules per interface**, with the interface's full name (Prefix +
+  Interface: `w1-paris`, `w2-paris`). Interfaces without rules accept any source.
+- It works the same when the interface is in an overlay VRF: the rule matches the peer
+  interface, not the VRF. The recipe is tested by `tests/hub-netns.sh` on an interface in a
+  VRF.
+
+`rp_filter` (reverse path filtering, IPv4 only) is not a good substitute:
+
+- **Strict mode** (`rp_filter=1`) drops a packet when the route back to its source does not
+  leave through the interface it came in on. With several WANs, BGP often sends the
+  return traffic over another tunnel than the one the remote site chose (ECMP, WAN
+  preference, failover), and strict mode then drops legitimate traffic.
+- **Loose mode** (`rp_filter=2`) only checks that the source is reachable through some
+  interface. With a default route, nearly every address is, so it protects little.
+
+Leave `rp_filter` at `0` or `2` on the peer interfaces and filter with nftables. Linux
+uses the higher of `net.ipv4.conf.all.rp_filter` and the per-interface value, so check
+both (`sysctl -a 2>/dev/null | grep '\.rp_filter'`).
+
 ## Upgrade
 
 Install the new package as in [Install](#install). An upgrade:
