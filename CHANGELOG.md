@@ -5,7 +5,7 @@ All notable changes to InterGuard are listed here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0.0, a minor version
 (0.2.0) may change the config file or the command line; the changelog says how.
 
-## [Unreleased]
+## [0.2.1] - 2026-12-05
 
 ### Fixed
 
