@@ -1,0 +1,8 @@
+# The tunnel interfaces belong to the hubs: InterGuard creates them, sets
+# their addresses, MTU and VRF, and deletes them. networkd must leave them
+# alone, or it could remove their addresses or bring them down.
+[Match]
+Name=w1-* w2-*
+
+[Link]
+Unmanaged=yes

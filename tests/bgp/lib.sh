@@ -45,9 +45,9 @@ require_bench() {
 	[[ ${IG_BENCH:-} == 1 ]] || die "run this inside the bench environment: tests/bgp/run.sh, or tests/bgp/env.sh $0"
 }
 
-# build_binaries builds interguard from this tree and upstream wireguard-go
-# from the upstream/master branch into BIN_DIR, unless INTERGUARD and
-# WIREGUARD_GO already point to binaries.
+# build_binaries builds interguard and igctl from this tree and upstream
+# wireguard-go from the upstream/master branch into BIN_DIR, unless
+# INTERGUARD, IGCTL and WIREGUARD_GO already point to binaries.
 build_binaries() {
 	mkdir -p "$BIN_DIR"
 	if [[ -z ${INTERGUARD:-} ]]; then
@@ -57,6 +57,11 @@ build_binaries() {
 		# INTERGUARD_BENCH_BIND_DEVICE is set.
 		(cd "$REPO_DIR" && go build -tags interguard_bench -o "$BIN_DIR/interguard" .)
 		INTERGUARD=$BIN_DIR/interguard
+	fi
+	if [[ -z ${IGCTL:-} ]]; then
+		echo "Building igctl..."
+		(cd "$REPO_DIR" && go build -o "$BIN_DIR/igctl" ./cmd/igctl)
+		IGCTL=$BIN_DIR/igctl
 	fi
 	if [[ -z ${WIREGUARD_GO:-} ]]; then
 		if [[ ! -x $BIN_DIR/wireguard-go ]]; then
@@ -69,7 +74,7 @@ build_binaries() {
 		fi
 		WIREGUARD_GO=$BIN_DIR/wireguard-go
 	fi
-	export INTERGUARD WIREGUARD_GO
+	export INTERGUARD IGCTL WIREGUARD_GO
 }
 
 in_ns() { # in_ns NS COMMAND...
@@ -132,6 +137,17 @@ vrf_args() { # vrf_args VRF: "vrf VRF" or nothing
 
 bgp_state() { # bgp_state NS PEER [VRF]: Established, Active, Connect...
 	vty "$1" "show bgp $(vrf_args "${3:-}") neighbors $2 json" 2>/dev/null | json "j['$2']['bgpState']"
+}
+
+# bgp_flaps NS PEER [VRF]: how many times the session was established and
+# dropped, e.g. "1 0"; changes if the session flaps.
+bgp_flaps() {
+	vty "$1" "show bgp $(vrf_args "${3:-}") neighbors $2 json" 2>/dev/null |
+		json "'%s %s' % (j['$2']['connectionsEstablished'], j['$2']['connectionsDropped'])"
+}
+
+bgp_uptime_ms() { # bgp_uptime_ms NS PEER [VRF]: how long the session has been up
+	vty "$1" "show bgp $(vrf_args "${3:-}") neighbors $2 json" 2>/dev/null | json "j['$2']['bgpTimerUpMsec']"
 }
 
 bfd_state() { # bfd_state NS PEER [VRF]: up, down, init... or nothing

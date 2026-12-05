@@ -84,7 +84,12 @@ done
 
 (
 	umask 077
-	for name in wan1 wan2 paris-w1 paris-w2 lyon-w1 lyon-w2; do
+	# The hubs' keys with igctl, the sites' (standard WireGuard) with wg.
+	for name in wan1 wan2; do
+		"$IGCTL" genkey >"$STATE/$name.key"
+		"$IGCTL" pubkey <"$STATE/$name.key" >"$STATE/$name.pub"
+	done
+	for name in paris-w1 paris-w2 lyon-w1 lyon-w2; do
 		wg genkey >"$STATE/$name.key"
 		wg pubkey <"$STATE/$name.key" >"$STATE/$name.pub"
 	done
@@ -94,12 +99,16 @@ done
 
 mkdir -p "$STATE/interguard"
 for w in 1 2; do
+	# As in examples/multi-wan: the key in wanN.key next to the config, and
+	# vrf-core inherited by every interface from OverlayVRF.
+	(umask 077 && cp "$STATE/wan$w.key" "$STATE/interguard/wan$w.key")
 	{
 		cat <<EOF
 [Hub]
-PrivateKey = $(cat "$STATE/wan$w.key")
+PrivateKeyFile = wan$w.key
 ListenPort = 51820
 Prefix = w$w-
+OverlayVRF = vrf-core
 EOF
 		n=0
 		for site in "${SITES[@]}"; do
@@ -113,10 +122,10 @@ PersistentKeepalive = $KEEPALIVE
 DeadTimeout = $DEAD_TIMEOUT
 Interface = $site
 Address = 10.255.$w.$((2 * n - 2))/31
-VRF = vrf-core
 EOF
 		done
 	} >"$STATE/interguard/wan$w.conf"
+	chmod 600 "$STATE/interguard/wan$w.conf"
 	"$INTERGUARD" check "$STATE/interguard/wan$w.conf" >/dev/null
 
 	if [[ ${IG_BENCH_REAL_ROOT:-} == 1 ]]; then

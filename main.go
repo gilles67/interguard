@@ -9,15 +9,15 @@ package main
 
 import (
 	"fmt"
-	"log"
 	"os"
 	"os/signal"
-	"path/filepath"
-	"strings"
 
 	"github.com/gilles67/interguard/config"
 	"github.com/gilles67/interguard/device"
 	"github.com/gilles67/interguard/hub"
+	"github.com/gilles67/interguard/hubctl"
+	"github.com/gilles67/interguard/hubstate"
+	"github.com/gilles67/interguard/iglog"
 	"github.com/gilles67/interguard/ipc"
 	"golang.org/x/sys/unix"
 )
@@ -31,29 +31,20 @@ const (
 	ENV_WG_PROCESS_FOREGROUND = "WG_PROCESS_FOREGROUND"
 
 	// ENV_CONFIG_DIR overrides the directory of hub config files.
-	ENV_CONFIG_DIR     = "INTERGUARD_CONFIG_DIR"
-	defaultConfigDir   = "/etc/interguard"
-	configFileSuffix   = ".conf"
-	maxHubNameLen      = 64
-	hubNameUnsupported = "/ \t\n"
+	ENV_CONFIG_DIR = hubctl.EnvConfigDir
 )
 
 func printUsage() {
 	fmt.Printf("Usage: %s [-f/--foreground] HUB-NAME\n", os.Args[0])
 	fmt.Printf("       %s check CONFIG-FILE\n", os.Args[0])
-	fmt.Printf("       %s status [HUB-NAME...]\n", os.Args[0])
+	fmt.Printf("       %s reload HUB-NAME\n", os.Args[0])
+	fmt.Printf("       %s status [--json] [HUB-NAME...]\n", os.Args[0])
 	fmt.Printf("       %s version\n", os.Args[0])
 	fmt.Printf("\nHUB-NAME reads %s, the UAPI socket is named after it.\n", configPath("HUB-NAME"))
 	fmt.Printf("Set %s to use another directory.\n", ENV_CONFIG_DIR)
 }
 
-func configPath(hubName string) string {
-	dir := os.Getenv(ENV_CONFIG_DIR)
-	if dir == "" {
-		dir = defaultConfigDir
-	}
-	return filepath.Join(dir, hubName+configFileSuffix)
-}
+func configPath(hubName string) string { return hubctl.ConfigPath(hubName) }
 
 func main() {
 	if len(os.Args) == 2 && (os.Args[1] == "version" || os.Args[1] == "--version") {
@@ -63,6 +54,10 @@ func main() {
 
 	if len(os.Args) >= 2 && os.Args[1] == "check" {
 		os.Exit(runCheck(os.Args[2:], os.Stdout, os.Stderr))
+	}
+
+	if len(os.Args) >= 2 && os.Args[1] == "reload" {
+		os.Exit(runReload(os.Args[2:], os.Stdout, os.Stderr))
 	}
 
 	if len(os.Args) >= 2 && os.Args[1] == "status" {
@@ -95,8 +90,8 @@ func main() {
 		hubName = os.Args[1]
 	}
 
-	if hubName == "" || len(hubName) > maxHubNameLen || strings.ContainsAny(hubName, hubNameUnsupported) {
-		fmt.Fprintf(os.Stderr, "Invalid hub name %q: use a short name such as wan1\n", hubName)
+	if err := hubctl.CheckName(hubName); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(ExitSetupFailed)
 	}
 
@@ -140,7 +135,7 @@ func main() {
 
 	if !foreground {
 		// fail early, with a clear message, if the hub is already running
-		if err := checkHubNotRunning(hubName); err != nil {
+		if err := hubctl.CheckNotRunning(hubName); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(ExitSetupFailed)
 		}
@@ -179,44 +174,49 @@ func main() {
 	}
 
 	// one process per hub: hold its lock until exit
-	lock, err := lockHub(hubName)
+	lock, err := hubctl.Lock(hubName)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(ExitSetupFailed)
 	}
 	defer lock.Close()
 
+	// SIGHUP reloads the config file. Catch it from now on: its default
+	// action would kill the hub. A signal received during startup is kept
+	// and handled once the hub runs.
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, unix.SIGHUP)
+
+	// Two loggers: the lines of the code inherited from wireguard-go keep
+	// their format; InterGuard's own lines are "LEVEL: message key=value".
+	// INFO and WARNING lines show unless LOG_LEVEL=silent.
 	logger := device.NewLogger(
 		logLevel,
 		fmt.Sprintf("(%s) ", hubName),
 	)
+	ilog := iglog.New(os.Stdout, iglog.ParseLevel(os.Getenv("LOG_LEVEL")), hubName)
 
-	logger.Verbosef("Starting interguard version %s", Version)
+	ilog.Info("starting", "version", Version, "config", path)
 
-	// carrier changes are shown unless LOG_LEVEL=silent
-	infof := device.DiscardLogf
-	if logLevel > device.LogLevelSilent {
-		infof = log.New(os.Stdout, fmt.Sprintf("INFO: (%s) ", hubName), log.Ldate|log.Ltime).Printf
-	}
-
-	h, err := hub.Start(cfg, hub.Options{Logger: logger, Infof: infof})
+	wanVRF := hubstate.ProcessVRF(os.Getpid())
+	h, err := hub.Start(cfg, hub.Options{Name: hubName, Logger: logger, Log: ilog, WANVRF: wanVRF})
 	if err != nil {
-		logger.Errorf("Failed to start hub: %v", err)
+		ilog.Error("unable to start the hub", "error", err)
 		os.Exit(ExitSetupFailed)
 	}
 
-	logger.Verbosef("Hub started with %d interfaces", len(cfg.Peers))
-	if vrf := processVRF(os.Getpid()); vrf != "" {
-		infof("UDP port %d in WAN VRF %s", cfg.Hub.ListenPort, vrf)
+	if wanVRF != "" {
+		ilog.Info("hub started", "interfaces", len(cfg.Peers), "port", cfg.Hub.ListenPort, "wan_vrf", wanVRF)
 	} else {
-		infof("UDP port %d in the default VRF (not started with ip vrf exec)", cfg.Hub.ListenPort)
+		ilog.Info("hub started", "interfaces", len(cfg.Peers), "port", cfg.Hub.ListenPort, "wan_vrf", "default",
+			"note", "not started with ip vrf exec")
 	}
 
 	// open UAPI file
 
 	fileUAPI, err := ipc.UAPIOpen(hubName)
 	if err != nil {
-		logger.Errorf("UAPI listen error: %v", err)
+		ilog.Error("unable to open the UAPI socket", "error", err)
 		h.Close()
 		os.Exit(ExitSetupFailed)
 	}
@@ -226,7 +226,7 @@ func main() {
 
 	uapi, err := ipc.UAPIListen(hubName, fileUAPI)
 	if err != nil {
-		logger.Errorf("Failed to listen on uapi socket: %v", err)
+		ilog.Error("unable to listen on the UAPI socket", "error", err)
 		h.Close()
 		os.Exit(ExitSetupFailed)
 	}
@@ -242,7 +242,15 @@ func main() {
 		}
 	}()
 
-	logger.Verbosef("UAPI listener started")
+	ilog.Debug("UAPI socket ready", "socket", ipc.SocketPath(hubName))
+
+	// One reload at a time: signals received during a reload are merged
+	// into one more reload (the channel holds one).
+	go func() {
+		for range hup {
+			reloadHub(h, hubName, path, ilog)
+		}
+	}()
 
 	// wait for program to terminate
 
@@ -257,8 +265,9 @@ func main() {
 
 	// clean up: closing the hub deletes its interfaces
 
+	ilog.Info("stopping")
 	uapi.Close()
 	h.Close()
 
-	logger.Verbosef("Shutting down")
+	ilog.Info("stopped")
 }

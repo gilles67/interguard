@@ -56,10 +56,16 @@ type Config struct {
 
 // Hub is the [Hub] section: the UDP side shared by all peers.
 type Hub struct {
-	PrivateKey SecretKey
-	ListenPort uint16 // 0: random port
-	Prefix     string // prepended to every peer interface name
-	FwMark     uint32 // 0: off
+	PrivateKey     SecretKey
+	PrivateKeyFile string // file PrivateKey was read from, empty: written in the config
+	ListenPort     uint16 // 0: random port
+	Prefix         string // prepended to every peer interface name
+	FwMark         uint32 // 0: off
+
+	// OverlayVRF is the default overlay VRF (where BGP runs) of the peer
+	// interfaces, empty: none. Peer.VRF already takes it into account.
+	OverlayVRF     string
+	OverlayVRFLine int // line of the OverlayVRF key, 0: not set
 }
 
 // Peer is one [Peer] section: a remote peer and its own network interface.
@@ -68,6 +74,7 @@ type Peer struct {
 
 	PublicKey           Key
 	PresharedKey        SecretKey // zero: none
+	PresharedKeyFile    string    // file PresharedKey was read from, empty: none
 	Endpoint            string    // "host:port", not resolved; empty: none
 	PersistentKeepalive uint16    // seconds, 0: off
 
@@ -79,16 +86,15 @@ type Peer struct {
 	Name      string         // full interface name: hub Prefix + Interface
 	Addresses []netip.Prefix // addresses assigned to the interface
 	MTU       int
-	VRF       string // overlay VRF, empty: none
 
-	// AllowedIPs is the optional source filter. When empty, packets from
-	// this peer are accepted whatever their source address.
-	AllowedIPs []netip.Prefix
-}
-
-// SourceFilter reports whether the source address filter is enabled.
-func (p *Peer) SourceFilter() bool {
-	return len(p.AllowedIPs) > 0
+	// VRF is the overlay VRF the interface ends up in, empty: none. It is
+	// the peer's VRF key if set (VRF = off gives none), else the hub's
+	// OverlayVRF.
+	VRF string
+	// VRFInherited is true when the peer has no VRF key, so that VRF
+	// follows the hub's OverlayVRF, even an empty one.
+	VRFInherited bool
+	VRFLine      int // line of the VRF key, 0: not set
 }
 
 // KeyLen is the length of a Curve25519 key in bytes.
@@ -105,7 +111,7 @@ func decodeKey(s string) ([KeyLen]byte, error) {
 	var k [KeyLen]byte
 	b, err := base64.StdEncoding.DecodeString(s)
 	if err != nil || len(b) != KeyLen {
-		return k, errors.New("not a valid key: expected 44 characters of base64 encoding 32 bytes, as printed by `wg genkey`")
+		return k, errors.New("not a valid key: expected 44 characters of base64 encoding 32 bytes, as printed by `igctl genkey`")
 	}
 	copy(k[:], b)
 	return k, nil

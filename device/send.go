@@ -188,6 +188,7 @@ func (device *Device) SendHandshakeCookie(initiatingElem *QueueHandshakeElement)
 	_ = reply.marshal(packet)
 	// TODO: allocation could be avoided
 	device.net.bind.Send([][]byte{packet}, initiatingElem.endpoint)
+	device.counters.cookieReplys.Add(1) // InterGuard
 
 	return nil
 }

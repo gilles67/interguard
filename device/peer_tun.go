@@ -9,13 +9,12 @@ package device
 //
 // A peer with its own TUN bypasses AllowedIPs: every packet read from its TUN
 // is sent to it, and every packet received from it is written to its TUN,
-// whatever the addresses. An optional per-peer source filter can still drop
-// received packets with unexpected source addresses.
+// whatever the addresses. Anti-spoofing on a peer interface is left to the
+// firewall (docs/operations.md, "Anti-spoofing").
 
 import (
 	"errors"
 	"fmt"
-	"net/netip"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -29,19 +28,14 @@ type peerTUN struct {
 	dev     atomic.Pointer[tunRef]
 	removed atomic.Bool // the peer was removed: its TUN is closed for good
 	mtu     atomic.Int32
-	filter  atomic.Pointer[sourceFilter] // nil: accept any source
-	carrier peerCarrier                  // see peer_carrier.go
+	carrier peerCarrier // see peer_carrier.go
+	link    peerLink    // set through UAPI, see uapi_interguard.go
+
+	counters peerCounters // see counters.go
 }
 
 // tunRef boxes a tun.Device so that it fits in an atomic.Pointer.
 type tunRef struct{ tun.Device }
-
-// sourceFilter is a peer-local trie. Its prefixes belong to a placeholder
-// owner, so that they never appear in the real peer's AllowedIPs entries.
-type sourceFilter struct {
-	trie  AllowedIPs
-	owner *Peer
-}
 
 // AttachTUN gives the peer its own TUN. From then on, packets read from t are
 // sent to this peer without any AllowedIPs lookup, and packets received from
@@ -51,11 +45,20 @@ type sourceFilter struct {
 // the device is closed. Closing a Linux TUN deletes its interface.
 func (peer *Peer) AttachTUN(t tun.Device) error {
 	device := peer.device
-
-	// Hold the state lock so that Device.Close cannot run concurrently: it
-	// would otherwise miss this TUN or close the encryption queue under us.
+	// Same lock order as Device.Close and Device.Up.
 	device.state.Lock()
 	defer device.state.Unlock()
+	device.ipcMutex.Lock()
+	defer device.ipcMutex.Unlock()
+	return peer.attachTUNLocked(t)
+}
+
+// attachTUNLocked is AttachTUN for callers that hold device.ipcMutex, such
+// as UAPI set. That lock is enough to keep Device.Close from running
+// concurrently (it would otherwise miss this TUN or close the encryption
+// queue under us); taking the state lock here would invert the lock order.
+func (peer *Peer) attachTUNLocked(t tun.Device) error {
+	device := peer.device
 	if device.isClosed() {
 		return errors.New("device closed")
 	}
@@ -115,29 +118,11 @@ func (peer *Peer) paddingMTU() int {
 	return int(peer.device.tun.mtu.Load())
 }
 
-// SetSourceFilter restricts the source addresses accepted from a peer that has
-// its own TUN. With no prefixes (the default), any source is accepted. Peers
-// without their own TUN keep the standard AllowedIPs check.
-func (peer *Peer) SetSourceFilter(prefixes []netip.Prefix) {
-	if len(prefixes) == 0 {
-		peer.iface.filter.Store(nil)
-		return
-	}
-	f := &sourceFilter{owner: new(Peer)}
-	for _, p := range prefixes {
-		f.trie.Insert(p, f.owner)
-	}
-	peer.iface.filter.Store(f)
-}
-
 // allowedSource reports whether a decrypted packet with source address src
-// may be delivered. ownTUN tells whether the peer has its own TUN.
+// may be delivered. ownTUN tells whether the peer has its own TUN: such a peer
+// accepts any source, others keep the standard AllowedIPs check.
 func (peer *Peer) allowedSource(src []byte, ownTUN bool) bool {
-	if !ownTUN {
-		return peer.device.allowedips.Lookup(src) == peer
-	}
-	f := peer.iface.filter.Load()
-	return f == nil || f.trie.Lookup(src) == f.owner
+	return ownTUN || peer.device.allowedips.Lookup(src) == peer
 }
 
 // RoutineReadFromTUN reads packets from the peer's own TUN and queues them

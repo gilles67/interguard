@@ -6,9 +6,14 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -16,12 +21,12 @@ import (
 
 // Valid keys of each section, in documentation order.
 var (
-	hubKeys  = []string{"PrivateKey", "ListenPort", "Prefix", "FwMark"}
-	peerKeys = []string{"PublicKey", "PresharedKey", "Endpoint", "PersistentKeepalive",
-		"DeadTimeout", "Interface", "Address", "MTU", "VRF", "AllowedIPs"}
+	hubKeys  = []string{"PrivateKey", "PrivateKeyFile", "ListenPort", "Prefix", "FwMark", "OverlayVRF"}
+	peerKeys = []string{"PublicKey", "PresharedKey", "PresharedKeyFile", "Endpoint", "PersistentKeepalive",
+		"DeadTimeout", "Interface", "Address", "MTU", "VRF"}
 
 	// Keys that may appear on several lines; their values add up.
-	listKeys = map[string]bool{"Address": true, "AllowedIPs": true}
+	listKeys = map[string]bool{"Address": true}
 
 	// Explanations for keys people are likely to copy from a wg-quick file.
 	perPeer     = "it belongs in each [Peer] section, since every peer has its own interface"
@@ -31,13 +36,21 @@ var (
 		"dns": unsupported, "table": unsupported, "saveconfig": unsupported,
 		"preup": unsupported, "postup": unsupported, "predown": unsupported, "postdown": unsupported,
 	}
-	peerHints = map[string]string{
-		"sourcefilter": "set AllowedIPs to enable the source filter",
+	peerHints = map[string]string{}
+
+	// Keys removed in a past version, by section and lower-case key: the
+	// whole error message, with what to do instead.
+	removedKeys = map[string]map[string]string{
+		"Peer": {
+			"allowedips": "AllowedIPs is no longer supported in [Peer] (removed in 0.2.0): peers with their own interface accept any source; " +
+				`see docs/operations.md, "Anti-spoofing"`,
+		},
 	}
 )
 
 // build turns raw sections into a Config, adding every problem found to e.
-func build(sections []section, e *Error) *Config {
+// Relative key file paths are relative to dir.
+func build(sections []section, dir string, e *Error) *Config {
 	var hubs, peers []section
 	for _, s := range sections {
 		switch s.name {
@@ -57,14 +70,14 @@ func build(sections []section, e *Error) *Config {
 		for _, h := range hubs[1:] {
 			e.add(h.line, "second [Hub] section (the first is at line %d): a file describes exactly one hub", hubs[0].line)
 		}
-		cfg.Hub = buildHub(hubs[0], e)
+		cfg.Hub = buildHub(hubs[0], dir, e)
 	}
 
 	if len(peers) == 0 {
 		e.add(0, "no [Peer] section: a hub needs at least one peer")
 	}
 	for _, s := range peers {
-		cfg.Peers = append(cfg.Peers, buildPeer(s, cfg.Hub.Prefix, e))
+		cfg.Peers = append(cfg.Peers, buildPeer(s, &cfg.Hub, dir, e))
 	}
 
 	checkUnique(cfg, e)
@@ -83,7 +96,9 @@ func collect(s section, known []string, hints map[string]string, e *Error) map[s
 		lower := strings.ToLower(en.key)
 		name, ok := canon[lower]
 		if !ok {
-			if hint, ok := hints[lower]; ok {
+			if msg, ok := removedKeys[s.name][lower]; ok {
+				e.add(en.line, "%s", msg)
+			} else if hint, ok := hints[lower]; ok {
 				e.add(en.line, "%s is not a [%s] key: %s", en.key, s.name, hint)
 			} else {
 				e.add(en.line, "unknown key %s in [%s] (valid keys: %s)", en.key, s.name, strings.Join(known, ", "))
@@ -103,21 +118,18 @@ func collect(s section, known []string, hints map[string]string, e *Error) map[s
 	return out
 }
 
-func buildHub(s section, e *Error) Hub {
+func buildHub(s section, dir string, e *Error) Hub {
 	var h Hub
 	keys := collect(s, hubKeys, hubHints, e)
 
-	if en, ok := one(keys, "PrivateKey"); ok {
-		k, err := ParseSecretKey(en.value)
-		if err != nil {
-			e.add(en.line, "PrivateKey: %v", err)
-		} else if _, err := k.PublicKey(); err != nil {
-			e.add(en.line, "PrivateKey: %v", err)
+	if k, file, line, ok := secretKey(keys, "PrivateKey", dir, e); ok {
+		if _, err := k.PublicKey(); err != nil {
+			e.add(line, "PrivateKey: %v", err)
 		} else {
-			h.PrivateKey = k
+			h.PrivateKey, h.PrivateKeyFile = k, file
 		}
-	} else {
-		e.add(s.line, "[Hub] has no PrivateKey (generate one with `wg genkey`)")
+	} else if line == 0 {
+		e.add(s.line, "[Hub] has no PrivateKey or PrivateKeyFile (generate a key with `igctl genkey`)")
 	}
 
 	if en, ok := one(keys, "ListenPort"); ok {
@@ -148,10 +160,105 @@ func buildHub(s section, e *Error) Hub {
 			h.FwMark = uint32(mark)
 		}
 	}
+
+	if en, ok := one(keys, "OverlayVRF"); ok {
+		if strings.EqualFold(en.value, "off") {
+			e.add(en.line, "OverlayVRF = %s: leave the key out for no overlay VRF (a VRF named %q is not allowed: VRF = off in [Peer] means no VRF)", en.value, en.value)
+		} else if vrfNameOK(en, "OverlayVRF", e) {
+			h.OverlayVRF, h.OverlayVRFLine = en.value, en.line
+		}
+	}
 	return h
 }
 
-func buildPeer(s section, prefix string, e *Error) Peer {
+// secretKey reads the key named key, given either inline (key) or in a file
+// (key + "File"). ok is false when the key is missing or invalid; line is
+// then 0 if neither key is set, so the caller can report a missing key.
+// file is the path the key was read from, empty for an inline key.
+func secretKey(keys map[string][]entry, key, dir string, e *Error) (k SecretKey, file string, line int, ok bool) {
+	inline, hasInline := one(keys, key)
+	fromFile, hasFile := one(keys, key+"File")
+	switch {
+	case hasInline && hasFile:
+		e.add(fromFile.line, "%sFile and %s (line %d) are both set: keep only one", key, key, inline.line)
+		return k, "", fromFile.line, false
+	case hasInline:
+		k, err := ParseSecretKey(inline.value)
+		if err != nil {
+			e.add(inline.line, "%s: %v", key, err)
+			return k, "", inline.line, false
+		}
+		return k, "", inline.line, true
+	case hasFile:
+		path := fromFile.value
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(dir, path)
+		}
+		k, err := readKeyFile(path)
+		if err != nil {
+			e.add(fromFile.line, "%sFile %s: %v", key, path, err)
+			return k, "", fromFile.line, false
+		}
+		return k, path, fromFile.line, true
+	}
+	return k, "", 0, false
+}
+
+// maxKeyFileSize bounds what readKeyFile reads: a key file holds one line.
+const maxKeyFileSize = 1024
+
+// readKeyFile reads a base64 key from a file written by `igctl genkey` or
+// `igctl genpsk` (or wg): surrounding spaces and the trailing newline are ignored.
+// Errors never contain the file's content.
+func readKeyFile(path string) (SecretKey, error) {
+	var k SecretKey
+	f, err := os.Open(path)
+	if err != nil {
+		return k, fmt.Errorf("cannot read it: %w", unwrapPath(err))
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxKeyFileSize+1))
+	if err != nil {
+		return k, fmt.Errorf("cannot read it: %w", unwrapPath(err))
+	}
+	if len(b) > maxKeyFileSize {
+		return k, errors.New("too large for a key file: it should hold one base64 key, as written by `igctl genkey`")
+	}
+	text := strings.TrimSpace(string(b))
+	if text == "" {
+		return k, errors.New("the file is empty: it should hold one base64 key, as written by `igctl genkey`")
+	}
+	if k, err = ParseSecretKey(text); err != nil {
+		return k, errors.New("the file does not hold a valid key: expected only 44 characters of base64 encoding 32 bytes, as written by `igctl genkey`")
+	}
+	return k, nil
+}
+
+// unwrapPath drops the operation and path of an *fs.PathError, which the
+// messages already give.
+func unwrapPath(err error) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err
+	}
+	return err
+}
+
+// vrfNameOK checks the name of a VRF, which is an interface name.
+func vrfNameOK(en entry, key string, e *Error) bool {
+	if msg := badNameChars(en.value); msg != "" {
+		e.add(en.line, "%s %q: %s", key, en.value, msg)
+		return false
+	}
+	if len(en.value) > MaxInterfaceNameLen {
+		e.add(en.line, "%s %q is %d characters long, Linux allows at most %d", key, en.value, len(en.value), MaxInterfaceNameLen)
+		return false
+	}
+	return true
+}
+
+func buildPeer(s section, hub *Hub, dir string, e *Error) Peer {
+	prefix := hub.Prefix
 	p := Peer{Line: s.line, MTU: DefaultMTU}
 	keys := collect(s, peerKeys, peerHints, e)
 
@@ -165,12 +272,8 @@ func buildPeer(s section, prefix string, e *Error) Peer {
 		e.add(s.line, "[Peer] has no PublicKey")
 	}
 
-	if en, ok := one(keys, "PresharedKey"); ok {
-		k, err := ParseSecretKey(en.value)
-		if err != nil {
-			e.add(en.line, "PresharedKey: %v", err)
-		}
-		p.PresharedKey = k
+	if k, file, _, ok := secretKey(keys, "PresharedKey", dir, e); ok {
+		p.PresharedKey, p.PresharedKeyFile = k, file
 	}
 
 	if en, ok := one(keys, "Endpoint"); ok {
@@ -205,8 +308,7 @@ func buildPeer(s section, prefix string, e *Error) Peer {
 		e.add(s.line, "[Peer] has no Interface: set the name of its network interface (for example Interface = paris)")
 	}
 
-	p.Addresses = parsePrefixes(keys["Address"], "Address", true, e)
-	p.AllowedIPs = parsePrefixes(keys["AllowedIPs"], "AllowedIPs", false, e)
+	p.Addresses = parseAddresses(keys["Address"], "Address", e)
 
 	if en, ok := one(keys, "MTU"); ok {
 		mtu, err := strconv.Atoi(en.value)
@@ -221,13 +323,14 @@ func buildPeer(s section, prefix string, e *Error) Peer {
 	}
 
 	if en, ok := one(keys, "VRF"); ok {
-		if msg := badNameChars(en.value); msg != "" {
-			e.add(en.line, "VRF %q: %s", en.value, msg)
-		} else if len(en.value) > MaxInterfaceNameLen {
-			e.add(en.line, "VRF %q is %d characters long, Linux allows at most %d", en.value, len(en.value), MaxInterfaceNameLen)
-		} else {
+		p.VRFLine = en.line
+		if strings.EqualFold(en.value, "off") {
+			p.VRF = "" // no VRF, whatever OverlayVRF says
+		} else if vrfNameOK(en, "VRF", e) {
 			p.VRF = en.value
 		}
+	} else {
+		p.VRF, p.VRFInherited = hub.OverlayVRF, true
 	}
 	return p
 }
@@ -301,9 +404,9 @@ func one(keys map[string][]entry, name string) (entry, bool) {
 	return entry{}, false
 }
 
-// parsePrefixes parses comma separated prefixes from all lines of a list key.
-// Addresses keep their host bits (169.254.10.1/30); filters are masked.
-func parsePrefixes(entries []entry, key string, isAddress bool, e *Error) []netip.Prefix {
+// parseAddresses parses comma separated interface addresses from all lines of
+// a list key. Addresses keep their host bits (169.254.10.1/30).
+func parseAddresses(entries []entry, key string, e *Error) []netip.Prefix {
 	var out []netip.Prefix
 	seen := make(map[netip.Addr]bool)
 	for _, en := range entries {
@@ -315,27 +418,19 @@ func parsePrefixes(entries []entry, key string, isAddress bool, e *Error) []neti
 			}
 			pfx, err := netip.ParsePrefix(item)
 			if err != nil {
-				if isAddress {
-					e.add(en.line, "%s %q: expected an address with prefix length, such as 169.254.10.1/30 or fe80::1/64", key, item)
-				} else {
-					e.add(en.line, "%s %q: expected a network with prefix length, such as 10.0.0.0/8 or 2001:db8::/32", key, item)
-				}
+				e.add(en.line, "%s %q: expected an address with prefix length, such as 169.254.10.1/30 or fe80::1/64", key, item)
 				continue
 			}
-			if isAddress {
-				a := pfx.Addr()
-				if a.IsUnspecified() || a.IsMulticast() {
-					e.add(en.line, "%s %q: not usable as an interface address", key, item)
-					continue
-				}
-				if seen[a] {
-					e.add(en.line, "%s %s is listed twice", key, a)
-					continue
-				}
-				seen[a] = true
-			} else {
-				pfx = pfx.Masked()
+			a := pfx.Addr()
+			if a.IsUnspecified() || a.IsMulticast() {
+				e.add(en.line, "%s %q: not usable as an interface address", key, item)
+				continue
 			}
+			if seen[a] {
+				e.add(en.line, "%s %s is listed twice", key, a)
+				continue
+			}
+			seen[a] = true
 			out = append(out, pfx)
 		}
 	}
@@ -350,6 +445,10 @@ func hasIPv6(prefixes []netip.Prefix) bool {
 	}
 	return false
 }
+
+// NameProblem says why s cannot be part of a Linux interface name, or
+// returns "" if it can. Length is not checked.
+func NameProblem(s string) string { return badNameChars(s) }
 
 // badNameChars checks a string against the characters the Linux kernel
 // refuses in interface names (see dev_valid_name). It returns "" if valid.

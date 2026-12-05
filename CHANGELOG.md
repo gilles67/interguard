@@ -5,7 +5,148 @@ All notable changes to InterGuard are listed here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0.0, a minor version
 (0.2.0) may change the config file or the command line; the changelog says how.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-05
+
+Live changes and control: config changes apply with `systemctl reload`, `igctl` replaces
+wireguard-tools on a hub, Prometheus metrics, a mesh guide. Before 1.0, this minor version
+changes the config file: read "Upgrading from 0.1.0" first.
+
+### Upgrading from 0.1.0
+
+In this order, on each router:
+
+1. **Remove `AllowedIPs` from every `[Peer]`** of `/etc/interguard/*.conf`, before
+   upgrading: 0.2.0 refuses a config that still has it, so the hub would not start again
+   (0.1.0 runs fine without it). If you relied on it as a source filter, use the nftables
+   recipe of `docs/operations.md`, "Anti-spoofing". After the upgrade, `interguard check`
+   names any line left.
+2. **Install the new package.** It runs `systemctl daemon-reload`, so that systemd sees the
+   unit's new `ExecReload`; after installing from the tarball, copy the new
+   `interguard@.service` and run `systemctl daemon-reload` yourself. Running hubs keep the
+   old binary and are not restarted: the package lists them.
+3. **Restart each hub** when convenient (`systemctl restart interguard@wan1`): this cuts
+   its tunnels for a moment. From then on, a change of the config file is applied with
+   `systemctl reload interguard@wan1`, without a restart.
+4. **Update what reads the logs**: InterGuard's own lines changed format (carrier, start,
+   reload, endpoint resolution; see "Changed"). Scripts or alerts that matched
+   `w1-paris: carrier down (...)` must match
+   `INFO: carrier down hub=wan1 interface=w1-paris reason="..."`. Scripts that parse
+   `interguard status` should use `interguard status --json` instead.
+5. **wireguard-tools is no longer suggested** by the packages: `igctl genkey`, `pubkey`,
+   `genpsk` and `show` replace `wg` on a hub. An existing wireguard-tools install stays and
+   keeps working; install it yourself where scripts still need `wg`.
+6. A `[Peer]` with `VRF = off` now means "no VRF": a VRF actually named `off` cannot be
+   used any more (rename it).
+
+Optional: keep keys out of the config files with `PrivateKeyFile` / `PresharedKeyFile`,
+set the overlay VRF once per hub with `OverlayVRF`, and enable the Prometheus exporter
+(`interguard-exporter.service`, see `docs/operations.md`, "Metrics").
+
+### Added
+
+- **Live reload**: `systemctl reload interguard@HUB` (or `interguard reload HUB`, or SIGHUP)
+  reads the config file again and applies only the differences: peers added, removed or
+  changed (endpoint, keys, keepalive, dead timeout, MTU, addresses, VRF), `OverlayVRF`,
+  `FwMark`. Peers that did not change keep their interface, session and carrier, so the
+  BGP sessions of the other sites stay up. An invalid file, or a change of `PrivateKey`,
+  `ListenPort` or `Prefix` (which need a restart), fails the reload and changes nothing.
+  Settings changed live through UAPI are brought back to the file. Each reload logs its
+  changes and a summary, and writes its result to `/run/interguard/HUB.reload`. The
+  systemd unit gains `ExecReload`.
+- **`igctl`**, a second binary in the same packages, so that a hub needs no
+  wireguard-tools: `igctl genkey`, `pubkey`, `genpsk` (same input and output as `wg`);
+  `igctl show [--json] [HUB...]` (keys, endpoints, handshakes, transfer, and per peer its
+  interface, carrier and reason, VRF, MTU and addresses; `--json` is the
+  `interguard status --json` document); `igctl peer add|set|remove HUB ...` to change one
+  peer live, checked with the config file's rules (the change is lost at the next reload
+  or restart unless the file is changed too, and `igctl` says so); `igctl reload HUB`.
+  See `docs/operations.md`, "igctl".
+- **UAPI `set=1` extension keys**, applied live without recreating the interface, so the
+  peer keeps its session, carrier and BGP session: device keys `prefix` and `overlay_vrf`
+  (moves every interface that inherits it), peer keys `interface_name` (creates the
+  interface of a new peer), `mtu`, `replace_addresses`, `address`, `vrf` (`off`, a name, or
+  empty to inherit) and `dead_timeout`. `get=1` reports them after the standard keys, so
+  `wg show` and `wg showconf` keep working. The hub now starts by sending its whole config
+  file through the same path. See `docs/configuration.md`, "UAPI extensions".
+- **`OverlayVRF`** in `[Hub]`: default overlay VRF (where BGP runs) of every peer interface
+  of the hub. `VRF` in `[Peer]` overrides it, and `VRF = off` keeps one interface out of
+  any VRF; a VRF named `off` is therefore not allowed. `interguard check` prints the VRF
+  each interface ends up in, with `(from OverlayVRF)` when inherited, and the hub's WAN
+  VRF from `HUB.env`; it warns when the overlay VRF and the WAN VRF are the same.
+- **`PrivateKeyFile`** in `[Hub]` and **`PresharedKeyFile`** in `[Peer]`: read the key from a
+  file (as written by `wg genkey` / `wg genpsk`), relative to the config file's directory,
+  instead of writing it in the config. `interguard check` warns when the config file or a
+  key file can be read or written by group or others, is not owned by root (when checked as
+  root), or when a key file is outside `/etc/interguard/`. Warnings never make `check`
+  fail. The examples and `hub.conf.example` now use `PrivateKeyFile` and `OverlayVRF`.
+- **`interguard status --json`**: the state of every running hub (or the ones named) as one
+  JSON document, an API from 1.0.0 on (`"schema": 1`, snake_case, RFC 3339 UTC times,
+  `null` for absent values, no key material). Documented in `docs/operations.md`, "Status".
+- **Prometheus metrics**, served outside the hubs (which run in their WAN VRF):
+  `igctl metrics [--output FILE] [HUB...]` for the node_exporter textfile collector, and
+  `igctl exporter` (HTTP `/metrics`, `127.0.0.1:10064` by default), run by the new
+  `interguard-exporter.service` with `/etc/interguard/exporter.env` (`LISTEN`, `MGMT_VRF`
+  for `ip vrf exec`, `HUBS`), shipped but not enabled. Per hub: `interguard_hub_up`,
+  invalid `mac1` packets, rate-limited handshakes, cookie replies, time under load; per
+  peer: bytes, last handshake, carrier state and changes, handshakes without answer. See
+  `docs/operations.md`, "Metrics", with example alert rules.
+- **Counters in UAPI `get=1`** (ignored by `wg`): device keys `invalid_mac1_packets`,
+  `rate_limited_handshakes`, `cookie_replies_sent`, `under_load_seconds`, `under_load`;
+  peer keys `handshake_timeouts`, `carrier_up_changes`, `carrier_down_changes`
+  (`docs/configuration.md`).
+- **Mesh guide and example**: `docs/mesh.md` (when to use a mesh, one private key per hub,
+  W x W tunnels per pair and the count table, interface names, NAT, keepalives,
+  forwarding, `rp_filter`, anti-spoofing, `OverlayVRF`, systemd-networkd with FRR; BGP
+  unnumbered over IPv6 link-local, tested between two hubs) and `examples/mesh/`: three
+  routers with two WANs each, 12 tunnels, hub configs and example keys, FRR (eBGP and BFD
+  in `vrf-core`, wan1-wan1 preferred, transit through the third router last),
+  systemd-networkd and sysctl files, generated by `examples/mesh/gen.sh` and checked by a
+  test.
+
+### Changed
+
+- **The packages no longer suggest `wireguard-tools`**: `igctl` generates keys and shows
+  hubs. `wg` still works on a hub for keys, endpoints and handshakes. The docs and
+  examples use `igctl`.
+- `interguard status` (and `igctl show`) report a stopped hub as
+  `hub wan1 is not running (no socket /var/run/wireguard/wan1.sock)`.
+- **Log format** of InterGuard's own lines (carrier, start, reload, endpoint resolution):
+  `LEVEL: message key=value ...` with stable keys (`hub`, `interface`, `peer`, `reason`,
+  `error`, `from`, `to`), for example
+  `INFO: carrier up hub=wan1 interface=w1-paris reason="handshake completed"`, instead of
+  `INFO: (wan1) DATE w1-paris: carrier up (handshake completed)`. Filter with
+  `journalctl -g 'interface=w1-paris'`. Lines from the code inherited from wireguard-go are
+  unchanged. Scripts that matched the old carrier lines must be updated. `LOG_LEVEL` keeps
+  its values and meaning (documented in `docs/operations.md`, "Logs").
+- **An `Endpoint` host name that does not resolve no longer stops the hub** (at startup or
+  on reload): the peer is created without endpoint, and the name is retried in the
+  background (5 s, doubling, up to 2 min). Resolved names are checked again every 30 s
+  while the peer has no recent handshake, and the endpoint follows a changed address, as
+  wireguard-tools' `reresolve-dns.sh` does. The hub says once when no DNS server answers
+  from its WAN VRF (for example systemd-resolved's `127.0.0.53`); see
+  `docs/multi-wan.md`, "DNS and the WAN VRF".
+- A change of the config file no longer needs a restart: use `systemctl reload` (see
+  `docs/operations.md`, "Changing the configuration"). The packages run
+  `systemctl daemon-reload` so that systemd sees the unit's new `ExecReload`; after
+  installing from the tarball, run it yourself.
+
+### Removed
+
+- **`AllowedIPs` in `[Peer]`** (the optional source filter). It does not fit routers running
+  BGP: it had to list every prefix a site may announce, and it dropped legitimate traffic
+  when BGP sent a site's traffic through another site during a failover. Peers with their
+  own interface now always accept any source address; `interguard check` and the hub
+  refuse a config that still has the key. `interguard check` no longer prints a
+  `source filter` line.
+  Migration: delete the `AllowedIPs` lines from `[Peer]`; use the nftables recipe in
+  `docs/operations.md`, "Anti-spoofing", if you relied on them.
+
+### Known limitations
+
+- A missing overlay VRF still stops a hub from starting, and the hub does not react when
+  one of its interfaces is deleted or changed by hand; both are planned for 0.3.0
+  (netlink events).
+- Linux only (kernel 5.0 or newer).
 
 ## [0.1.0] - 2026-12-01
 
@@ -44,5 +185,6 @@ First release. InterGuard is a fork of wireguard-go, based on upstream commit `b
   config file is the only way to set up interfaces, and a change needs a restart of the hub.
 - Linux only (kernel 5.0 or newer).
 
-[Unreleased]: https://github.com/gilles67/interguard/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/gilles67/interguard/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/gilles67/interguard/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/gilles67/interguard/releases/tag/v0.1.0

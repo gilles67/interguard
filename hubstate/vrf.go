@@ -5,7 +5,7 @@
  * Copyright (C) 2026 gilles67.
  */
 
-package main
+package hubstate
 
 import (
 	"bytes"
@@ -18,10 +18,10 @@ import (
 // interguard_bench), which bind sockets to that device like ip vrf exec.
 const envBenchBindDevice = "INTERGUARD_BENCH_BIND_DEVICE"
 
-// processVRF returns the VRF whose routing the sockets of process pid follow,
+// ProcessVRF returns the VRF whose routing the sockets of process pid follow,
 // or "" for the default VRF. ip vrf exec runs a process in the cgroup
 // ".../vrf/NAME", which is how `ip vrf identify` finds it too.
-func processVRF(pid int) string {
+func ProcessVRF(pid int) string {
 	if b, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid)); err == nil {
 		if vrf := vrfFromCgroup(string(b)); vrf != "" {
 			return vrf

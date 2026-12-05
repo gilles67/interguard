@@ -8,10 +8,12 @@ A fork of [wireguard-go](https://git.zx2c4.com/wireguard-go) with **one network 
 per peer on a single UDP port**. No AllowedIPs filtering, VRF-ready, built for BGP and
 dynamic routing.
 
-> Status: first release, 0.1.0. A hub with one interface per peer runs under systemd, with
-> carrier following the tunnel state, one hub per WAN uplink, and is tested against
-> standard WireGuard peers with FRR (BGP, BFD). Interfaces are set up from the config file
-> only: `igctl` and live changes are not there yet. See the [CHANGELOG](CHANGELOG.md).
+> Status: 0.2.0. A hub with one interface per peer runs under systemd, with carrier
+> following the tunnel state, one hub per WAN uplink, and is tested against standard
+> WireGuard peers with FRR (BGP, BFD). Config changes apply live (`systemctl reload`),
+> `igctl` generates keys, shows and changes running hubs, and Prometheus metrics are
+> served outside the hubs. Before 1.0, a minor version may change the config file: see the
+> [CHANGELOG](CHANGELOG.md), "Upgrading".
 
 ## Why
 
@@ -29,7 +31,8 @@ separate interface for each peer:
   decides which interface, and therefore which peer, a packet goes to;
 - carrier is down until the peer has a valid handshake, so BGP/BFD react to tunnel loss.
 
-The wire protocol is unchanged: remote peers run standard WireGuard.
+The wire protocol is unchanged: remote peers run standard WireGuard, or InterGuard when
+every router of a mesh runs it.
 
 ## Multi-WAN routers
 
@@ -39,22 +42,33 @@ names apart (`w1-paris`, `w2-paris`), and BGP sees one session per site per upli
 [docs/multi-wan.md](docs/multi-wan.md) and [examples/multi-wan](examples/multi-wan/), and run the hubs
 with the systemd template `contrib/systemd/interguard@.service`.
 
+When every router runs InterGuard and has a tunnel to every other one (a mesh, for
+example three sites with two WANs each), see [docs/mesh.md](docs/mesh.md) and
+[examples/mesh](examples/mesh/).
+
 ## Quick start
 
 On Debian or Ubuntu (amd64 or arm64), from the
 [releases page](https://github.com/gilles67/interguard/releases):
 
 ```sh
-apt install ./interguard_0.1.0_amd64.deb      # also installs iproute2
+apt install ./interguard_0.2.0_amd64.deb      # also installs iproute2 (and igctl)
 interguard version
 ```
 
-Write `/etc/interguard/wan1.conf`, a hub with one remote site (keys from `wg genkey` /
-`wg pubkey`):
+Create the hub's key, readable by root only, and give its public key to the site:
+
+```sh
+cd /etc/interguard
+(umask 077; igctl genkey > wan1.key)
+igctl pubkey < wan1.key
+```
+
+Write `/etc/interguard/wan1.conf`, a hub with one remote site:
 
 ```ini
 [Hub]
-PrivateKey = <hub private key>
+PrivateKeyFile = wan1.key  # /etc/interguard/wan1.key
 ListenPort = 51820
 Prefix = w1-
 
@@ -72,8 +86,12 @@ Check it, start it, watch it:
 interguard check /etc/interguard/wan1.conf
 systemctl enable --now interguard@wan1
 interguard status wan1
+igctl show wan1             # details per peer: carrier, VRF, addresses, handshakes
 journalctl -u interguard@wan1 -f
 ```
+
+Add or change a site later: edit `wan1.conf`, then `systemctl reload interguard@wan1`. Only
+what changed is applied; the other sites keep their tunnel and BGP session.
 
 The site runs a standard WireGuard interface with the hub as its only peer and
 `AllowedIPs = 0.0.0.0/0, ::/0`. Installation from the .rpm or the tarball, logs, upgrades
@@ -86,9 +104,10 @@ and troubleshooting are in [docs/operations.md](docs/operations.md).
 | [docs/operations.md](docs/operations.md) | installing, running, upgrading, troubleshooting |
 | [docs/configuration.md](docs/configuration.md) | every config key, carrier and `DeadTimeout` |
 | [docs/multi-wan.md](docs/multi-wan.md) | one hub per WAN uplink, VRFs, WAN preference in BGP |
+| [docs/mesh.md](docs/mesh.md) | InterGuard on every router of a full mesh: keys, tunnel count, names, traps |
 | [docs/design.md](docs/design.md) | how it works inside, what changed from wireguard-go |
 | [docs/testing.md](docs/testing.md) | tests, the FRR BGP bench, CI |
-| [examples/](examples/) | a commented hub, and a complete two-WAN router with FRR |
+| [examples/](examples/) | a commented hub, a complete two-WAN router with FRR, and a three-router mesh |
 | [CHANGELOG.md](CHANGELOG.md) | what changed in each version |
 
 ## Platform

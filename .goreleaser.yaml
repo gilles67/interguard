@@ -20,6 +20,19 @@ builds:
       - -s -w -X main.Version={{ .Version }} -X main.Commit={{ .ShortCommit }} -X main.Date={{ .CommitDate }}
     # Same commit, same binary: file times come from the commit.
     mod_timestamp: "{{ .CommitTimestamp }}"
+  # igctl: keys, state, live changes; same flags. Archives and packages
+  # include every build.
+  - id: igctl
+    main: ./cmd/igctl
+    binary: igctl
+    env:
+      - CGO_ENABLED=0 # static binary
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X main.Version={{ .Version }} -X main.Commit={{ .ShortCommit }} -X main.Date={{ .CommitDate }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
 
 archives:
   - id: tarballs
@@ -32,8 +45,10 @@ archives:
       - CHANGELOG.md
       - docs/*.md
       - contrib/systemd/interguard@.service
+      - contrib/systemd/interguard-exporter.service
       - contrib/packaging/hub.conf.example
       - contrib/packaging/hub.env.example
+      - contrib/packaging/exporter.env.example
 
 nfpms:
   - id: packages
@@ -55,10 +70,7 @@ nfpms:
     bindir: /usr/bin
     dependencies:
       - iproute2 # ip vrf exec, used by interguard@.service
-    # Not needed to run, but used to generate keys (wg genkey) and inspect
-    # hubs (wg show).
-    suggests:
-      - wireguard-tools
+    # No wireguard-tools: igctl generates keys and shows hubs.
     overrides:
       rpm:
         dependencies:
@@ -67,6 +79,11 @@ nfpms:
       # On Debian (merged /usr), /usr/lib/systemd/system is /lib/systemd/system.
       - src: contrib/systemd/interguard@.service
         dst: /usr/lib/systemd/system/interguard@.service
+        file_info:
+          mode: 0644
+      # Not enabled by the package: systemctl enable --now interguard-exporter
+      - src: contrib/systemd/interguard-exporter.service
+        dst: /usr/lib/systemd/system/interguard-exporter.service
         file_info:
           mode: 0644
       - dst: /etc/interguard
@@ -80,6 +97,11 @@ nfpms:
           mode: 0600
       - src: contrib/packaging/hub.env.example
         dst: /etc/interguard/hub.env.example
+        type: config|noreplace
+        file_info:
+          mode: 0644
+      - src: contrib/packaging/exporter.env.example
+        dst: /etc/interguard/exporter.env.example
         type: config|noreplace
         file_info:
           mode: 0644

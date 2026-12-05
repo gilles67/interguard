@@ -9,10 +9,11 @@ package main
 
 import (
 	"bytes"
-	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gilles67/interguard/hubstate"
 )
 
 // A UAPI get reply from a hub with two peers, as the device writes it
@@ -48,11 +49,11 @@ errno=0
 `
 
 func TestStatus(t *testing.T) {
-	st, err := parseStatus("wan1", strings.NewReader(statusReply))
+	st, err := hubstate.Parse("wan1", strings.NewReader(statusReply))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !st.isHub() || len(st.peers) != 2 {
+	if !st.InterGuard || len(st.Peers) != 2 {
 		t.Fatalf("unexpected status: %+v", st)
 	}
 	var out bytes.Buffer
@@ -68,11 +69,11 @@ func TestStatus(t *testing.T) {
 }
 
 func TestStatusVRF(t *testing.T) {
-	st, err := parseStatus("wan1", strings.NewReader(statusReply))
+	st, err := hubstate.Parse("wan1", strings.NewReader(statusReply))
 	if err != nil {
 		t.Fatal(err)
 	}
-	st.vrf = "vrf-wan1"
+	st.WANVRF = "vrf-wan1"
 	var out bytes.Buffer
 	printStatus(&out, st, time.Unix(1764540012, 0))
 	if want := "hub wan1 (WAN VRF vrf-wan1): public key "; !strings.HasPrefix(out.String(), want) {
@@ -80,39 +81,18 @@ func TestStatusVRF(t *testing.T) {
 	}
 }
 
-func TestVRFFromCgroup(t *testing.T) {
-	for cgroup, want := range map[string]string{
-		"0::/system.slice/system-interguard.slice/interguard@wan1.service/vrf/vrf-wan1\n": "vrf-wan1",
-		"0::/user.slice/user-0.slice/session-3.scope/vrf/wan2\n":                          "wan2",
-		"0::/system.slice/interguard@wan1.service\n":                                      "",
-		"0::/vrf/\n": "",
-	} {
-		if got := vrfFromCgroup(cgroup); got != want {
-			t.Errorf("vrfFromCgroup(%q) = %q, want %q", cgroup, got, want)
-		}
-	}
-	if got := processVRF(os.Getpid()); got != "" {
-		t.Errorf("processVRF(self) = %q, want the default VRF", got)
-	}
-}
-
-func TestStatusErrors(t *testing.T) {
-	if _, err := parseStatus("wan1", strings.NewReader("errno=2\n\n")); err == nil || !strings.Contains(err.Error(), "UAPI error 2") {
-		t.Errorf("error = %v", err)
-	}
-	if _, err := parseStatus("wan1", strings.NewReader("listen_port=1\n")); err == nil || !strings.Contains(err.Error(), "truncated") {
-		t.Errorf("error = %v", err)
-	}
-	// A standard device has no interface_name: not a hub.
-	st, err := parseStatus("wg0", strings.NewReader("public_key=be92d76b608bf79f11f64f8e384ca5431ac3004d2611f4dd78316c7c7c560325\nerrno=0\n\n"))
-	if err != nil || st.isHub() {
-		t.Errorf("standard device: %+v, %v", st, err)
-	}
-}
-
 func TestStatusNotRunning(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := runStatus([]string{"ig-no-such-hub"}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "not running") {
 		t.Errorf("exit code %d, stderr:\n%s", code, stderr.String())
+	}
+	// With --json, still a valid document on stdout.
+	stdout.Reset()
+	if code := runStatus([]string{"--json", "ig-no-such-hub"}, &stdout, &stderr); code != 1 ||
+		!strings.Contains(stdout.String(), `"schema": 1`) || !strings.Contains(stdout.String(), `"hubs": []`) {
+		t.Errorf("exit code %d, stdout:\n%s", code, stdout.String())
+	}
+	if code := runStatus([]string{"--jsn"}, &stdout, &stderr); code != 2 {
+		t.Errorf("bad option: exit code %d", code)
 	}
 }

@@ -10,9 +10,9 @@ if [ -d /run/systemd/system ]; then
 
 	# After an upgrade, running hubs still run the old binary: say so,
 	# but do not restart them (that would cut the tunnels).
-	running=$(systemctl list-units --plain --no-legend --state=running 'interguard@*.service' 2>/dev/null | awk '{print $1}')
+	running=$(systemctl list-units --plain --no-legend --state=running 'interguard@*.service' interguard-exporter.service 2>/dev/null | awk '{print $1}')
 	if [ -n "$running" ]; then
-		echo "interguard: these hubs still run the previous version; restart them when convenient:"
+		echo "interguard: these services still run the previous version; restart them when convenient:"
 		for unit in $running; do
 			echo "  systemctl restart $unit"
 		done

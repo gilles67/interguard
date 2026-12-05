@@ -1,0 +1,8 @@
+# The overlay VRF, where BGP runs: the LAN (eth-lan) and the 8 tunnel
+# interfaces, which the hubs put here (OverlayVRF = vrf-core).
+[NetDev]
+Name=vrf-core
+Kind=vrf
+
+[VRF]
+Table=100

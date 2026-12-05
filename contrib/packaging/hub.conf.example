@@ -3,9 +3,9 @@
 # One file per hub, named after the hub: /etc/interguard/HUB.conf (HUB is
 # usually the WAN uplink, e.g. wan1). To start from this example:
 #
-#     cp /etc/interguard/hub.conf.example /etc/interguard/wan1.conf
-#     chmod 600 /etc/interguard/wan1.conf
-#     # replace the <...> placeholders (keys from `wg genkey`, see below)
+#     cd /etc/interguard
+#     (umask 077; igctl genkey > wan1.key; cp hub.conf.example wan1.conf)
+#     # replace the <...> placeholders (the sites' public keys)
 #     interguard check /etc/interguard/wan1.conf
 #     systemctl enable --now interguard@wan1
 #
@@ -13,10 +13,12 @@
 # in docs/operations.md. Lines starting with # are comments.
 
 [Hub]
-# Private key shared by every peer of this hub. Generate it with
-#     wg genkey | tee wan1.key | wg pubkey > wan1.pub
-# (wg is in the wireguard-tools package) and give wan1.pub to the sites.
-PrivateKey = <hub private key>
+# File holding the private key shared by every peer of this hub, relative to
+# this file's directory. Generate it, readable by root only, with
+#     (umask 077; igctl genkey > wan1.key); igctl pubkey < wan1.key > wan1.pub
+# and give wan1.pub to the sites.
+# PrivateKey = <base64 key> also works, but keeps the secret in this file.
+PrivateKeyFile = wan1.key
 
 # UDP port the remote sites send to. Several hubs may use the same port if
 # each runs in its own WAN VRF (WAN_VRF in /etc/interguard/HUB.env).
@@ -27,10 +29,19 @@ ListenPort = 51820
 # are limited to 15 characters in total.
 Prefix = w1-
 
+# Optional: overlay VRF (where BGP runs) of every peer interface of this hub.
+# The VRF must already exist (ip link add vrf-core type vrf table 100). It is
+# not the WAN VRF of the UDP socket, which is WAN_VRF in /etc/interguard/HUB.env.
+#OverlayVRF = vrf-core
+
 # One [Peer] section per remote site. Each one gets its own interface.
 [Peer]
-# Public key of the remote site (its `wg pubkey`).
+# Public key of the remote site (`wg pubkey` there, or `igctl pubkey`).
 PublicKey = <public key of the paris site>
+
+# Optional preshared key, in a file as for the private key:
+#     (umask 077; igctl genpsk > paris.psk)
+#PresharedKeyFile = paris.psk
 
 # Optional: where to reach the site. Without it, the hub waits for the site
 # to connect first.
@@ -47,16 +58,16 @@ Interface = paris
 # Addresses of the hub's end of the tunnel, comma separated.
 Address = 10.255.1.0/31
 
-# Optional: put the interface in this VRF (where BGP runs). The VRF must
-# already exist (ip link add vrf-core type vrf table 100).
+# Optional: put this interface in another VRF than the hub's OverlayVRF, or
+# in none with VRF = off. The VRF must already exist.
 #VRF = vrf-core
 
 # Optional, default 1420.
 #MTU = 1420
 
-# Optional source filter: accept from this site only packets whose source is
-# in these networks. Without it, any source is accepted (what BGP needs).
-#AllowedIPs = 10.255.1.1/32, 192.168.1.0/24
+# Packets from this site are accepted whatever their source address (what
+# BGP needs). To drop spoofed sources, use nftables on the interface: see
+# docs/operations.md, "Anti-spoofing".
 
 # The site's side is a standard WireGuard interface with
 # AllowedIPs = 0.0.0.0/0, ::/0 for this hub (see examples/multi-wan/).

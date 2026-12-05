@@ -45,12 +45,12 @@ check() { # check DESCRIPTION COMMAND...
 in_ct() { "$ENGINE" exec "$NAME" "$@"; }
 in_sh() { "$ENGINE" exec "$NAME" sh -c "$1"; }
 
-echo "Building the test image from $IMAGE (systemd, iproute2, wireguard-tools)..."
+echo "Building the test image from $IMAGE (systemd)..."
 "$ENGINE" build -q -t "$TAG" -f - "$REPO_DIR/tests/package" >/dev/null <<EOT
 FROM $IMAGE
 ENV DEBIAN_FRONTEND=noninteractive
 # Package lists are kept: apt must find the package's dependencies.
-RUN apt-get update && apt-get install -y -q --no-install-recommends systemd systemd-sysv dbus wireguard-tools
+RUN apt-get update && apt-get install -y -q --no-install-recommends systemd systemd-sysv dbus
 CMD ["/sbin/init"]
 EOT
 
@@ -76,6 +76,9 @@ check "iproute2 was pulled in as a dependency (before: $had_iproute)" in_ct dpkg
 check "interguard version" in_ct interguard version
 in_ct interguard version | sed 's/^/           /'
 check "the binary is static" in_sh '! ldd /usr/bin/interguard'
+check "igctl version" in_ct igctl version
+check "igctl is static" in_sh '! ldd /usr/bin/igctl'
+check "wireguard-tools is not installed" in_sh '! command -v wg'
 check "systemctl cat interguard@" in_ct systemctl cat interguard@.service
 in_ct systemctl cat interguard@.service | sed -n '1,3p' | sed 's/^/           /'
 check "the unit passes systemd-analyze verify" in_ct systemd-analyze verify /usr/lib/systemd/system/interguard@.service
@@ -89,8 +92,9 @@ check "copyright installed, NOTICE in the package" in_sh \
 check "no hub was started by the install" in_sh '[ -z "$(systemctl list-units --plain --no-legend "interguard@*")" ]'
 
 # A real hub, from the packaged example with fresh keys, without a WAN VRF.
-in_sh 'cd /etc/interguard && sed -e "s|<hub private key>|$(wg genkey)|" \
-	-e "s|<public key of the paris site>|$(wg genkey | wg pubkey)|" hub.conf.example >test.conf && chmod 600 test.conf'
+in_sh 'cd /etc/interguard && (umask 077; igctl genkey > wan1.key) &&
+	sed -e "s|<public key of the paris site>|$(igctl genkey | igctl pubkey)|" hub.conf.example >test.conf && chmod 600 test.conf'
+check "igctl genkey wrote a key only root can read" in_sh '[ "$(stat -c %a /etc/interguard/wan1.key)" = 600 ] && igctl pubkey < /etc/interguard/wan1.key'
 check "interguard check on the example" in_ct interguard check /etc/interguard/test.conf
 check "systemctl enable --now interguard@test" in_ct systemctl enable --now interguard@test
 sleep 2
@@ -98,7 +102,20 @@ check "interguard@test is active" in_ct systemctl is-active interguard@test
 check "interface w1-paris created" in_ct ip link show w1-paris
 check "interguard status test" in_ct interguard status test
 in_ct interguard status test | sed 's/^/           /'
-check "journalctl shows the hub's log" in_sh 'journalctl -u interguard@test --no-pager | grep -q "UDP port"'
+check "igctl show test" in_sh 'igctl show test | grep -q "interface: w1-paris"'
+in_ct igctl show test | sed 's/^/           /'
+check "journalctl shows the hub's log" in_sh 'journalctl -u interguard@test --no-pager | grep -q "INFO: hub started hub=test "'
+
+# The exporter: not enabled by the install, serves the hub's metrics, and
+# igctl runs with no capability.
+check "the exporter is not enabled by the install" in_sh '! systemctl is-enabled interguard-exporter'
+check "the exporter unit passes systemd-analyze verify" in_ct systemd-analyze verify /usr/lib/systemd/system/interguard-exporter.service
+check "systemctl enable --now interguard-exporter" in_ct systemctl enable --now interguard-exporter
+scrape='exec 3<>/dev/tcp/127.0.0.1/10064 && printf "GET /metrics HTTP/1.0\r\n\r\n" >&3 && cat <&3'
+check "the exporter serves interguard_hub_up 1 for test" in_sh "sleep 1; bash -c '$scrape' | grep -qx 'interguard_hub_up{hub=\"test\"} 1'"
+check "the exporter runs igctl without any capability" in_sh \
+	'grep -qx "CapEff:	0000000000000000" /proc/$(systemctl show -p MainPID --value interguard-exporter)/status'
+check "igctl metrics" in_sh 'igctl metrics test | grep -q "^interguard_peer_carrier_up{hub=\"test\",interface=\"w1-paris\","'
 check "systemctl stop removes the interface" in_sh 'systemctl stop interguard@test && ! ip link show w1-paris'
 
 # Upgrade path: reinstalling the same package must not start anything.
@@ -106,9 +123,9 @@ in_ct systemctl start interguard@test
 check "reinstall keeps the running hub, says to restart it" in_sh \
 	'apt-get install -y -q --reinstall /tmp/interguard.deb 2>&1 | grep -q "systemctl restart interguard@test.service" && systemctl is-active interguard@test'
 
-check "apt remove stops the hubs" in_sh 'apt-get remove -y -q interguard >/dev/null 2>&1 && ! systemctl is-active interguard@test && ! ip link show w1-paris'
+check "apt remove stops the hubs and the exporter" in_sh 'apt-get remove -y -q interguard >/dev/null 2>&1 && ! systemctl is-active interguard@test && ! ip link show w1-paris && ! systemctl is-active interguard-exporter'
 check "apt remove keeps the config" in_sh 'ls /etc/interguard/test.conf /etc/interguard/hub.conf.example'
-check "apt purge removes the enable links" in_sh 'apt-get purge -y -q interguard >/dev/null 2>&1 && ! ls /etc/systemd/system/multi-user.target.wants/interguard@* 2>/dev/null'
+check "apt purge removes the enable links" in_sh 'apt-get purge -y -q interguard >/dev/null 2>&1 && ! ls /etc/systemd/system/multi-user.target.wants/interguard* 2>/dev/null'
 
 echo
 echo "$ok OK, $failed ÉCHEC."

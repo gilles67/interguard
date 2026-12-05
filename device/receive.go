@@ -317,6 +317,7 @@ func (device *Device) RoutineHandshake(id int) {
 
 			if !device.cookieChecker.CheckMAC1(elem.packet) {
 				device.log.Verbosef("Received packet with invalid mac1")
+				device.counters.invalidMAC1.Add(1) // InterGuard
 				goto skip
 			}
 
@@ -334,6 +335,7 @@ func (device *Device) RoutineHandshake(id int) {
 				// check ratelimiter
 
 				if !device.rate.limiter.Allow(elem.endpoint.DstIP()) {
+					device.counters.rateLimited.Add(1) // InterGuard
 					goto skip
 				}
 			}

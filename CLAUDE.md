@@ -33,32 +33,49 @@ device, send or receive paths.
 
 ## Repository status
 
-Early stage. Upstream wireguard-go has been imported with its full history (remote
+0.2.0 (live reload, `igctl`, metrics, mesh guide); next is 0.3.0, robustness (see
+`docs/roadmap.md`). Upstream wireguard-go has been imported with its full history (remote
 `upstream`, https://git.zx2c4.com/wireguard-go, merged at `b3bc704`), the Go module renamed
 to `github.com/gilles67/interguard` and the binary to `interguard`. The plan is in
-`docs/design.md` ("Implementation plan"). Keep this file up to date as packages land.
+`docs/roadmap.md` (`docs/design.md`, "Implementation plan", for the first steps). Keep this
+file up to date as packages land.
 
 Landed so far:
 
 - `config/`: parser and validator for the `[Hub]` / `[Peer]` file
-  (`docs/configuration.md`).
+  (`docs/configuration.md`). `OverlayVRF` in `[Hub]` is resolved there: `Peer.VRF` is the
+  effective VRF and `Peer.VRFInherited` says whether it follows `OverlayVRF`, so `hub/` knows
+  nothing of inheritance. `PrivateKeyFile` / `PresharedKeyFile` are read at load time,
+  relative to the config file's directory. `config/env.go` reads `WAN_VRF` from `HUB.env`.
 - `interguard check <file>` (`check.go`): validates a config file and prints the interfaces
-  it would create. Example file: `examples/wan1.conf`.
-- `device/peer_tun.go`: one TUN per peer (`Peer.AttachTUN`, `Peer.SetSourceFilter`),
+  it would create, with their effective VRF and the hub's WAN VRF. Warns (exit status still
+  0) on overlay VRF = WAN VRF, on config and key file modes and owners, and on key files
+  outside `/etc/interguard/`. Example file: `examples/wan1.conf`; every hub config of
+  `examples/` must load (`examples_test.go`).
+- `device/peer_tun.go`: one TUN per peer (`Peer.AttachTUN`), accepting any source address,
   hooked into `send.go` / `receive.go` / `removePeerLocked` with a few lines each. A
   device may have no device-level TUN (`NewDevice(nil, ...)`).
-- `hub/`: starts a hub from a `config.Config` (UAPI for keys and peers, TUN + netlink for
-  each interface).
+- `hub/`: starts a hub from a `config.Config` by sending it as one UAPI `set=1`, interfaces
+  included; `hub/netlink_linux.go` is the device's `InterfaceManager` (TUN creation,
+  netlink for MTU, VRF, addresses, link up).
+- UAPI `set=1` extension keys (`device/uapi_interguard.go`, hooked into the `default:`
+  cases of `device/uapi.go`): `prefix`, `overlay_vrf`, and per peer `interface_name`, `mtu`,
+  `replace_addresses`, `address`, `vrf`, `dead_timeout`, applied live without recreating
+  the interface. `device/` keeps the wanted state and calls the manager
+  (`Device.SetInterfaceManager`); without one the keys are `EINVAL`. `get=1` reports them.
+  Lock order: `device.state` before `device.ipcMutex`; under the IPC lock use
+  `attachTUNLocked`, not `AttachTUN`.
 - `main.go`: `interguard [-f] HUB-NAME` runs the hub from `/etc/interguard/HUB-NAME.conf`.
 
 - `device/peer_carrier.go`: carrier of each peer TUN (`TUNSETCARRIER`, `tun/carrier_linux.go`)
-  follows the session and `DeadTimeout`; changes are logged as `INFO:` lines. UAPI get adds
+  follows the session and `DeadTimeout`; changes are logged as `INFO: carrier up|down` lines. UAPI get adds
   `interface_name`, `carrier`, `carrier_reason`.
-- `interguard status [HUB-NAME...]` (`status.go`): per-peer state from the UAPI socket, and
-  each hub's WAN VRF (`vrfident.go`, from the hub process's cgroup).
+- `interguard status [--json] [HUB-NAME...]` (`status.go`): per-peer state from the UAPI
+  socket (`hubstate`), and each hub's WAN VRF (`hubstate/vrf.go`, from the hub process's
+  cgroup).
 - Multi-WAN: one process per hub, run with `ip vrf exec` by
   `contrib/systemd/interguard@.service` (`WAN_VRF` in `/etc/interguard/HUB.env`); a lock per
-  hub (`hublock.go`, `/run/interguard/HUB.lock`); a hub refuses taken interface names
+  hub (`hubctl/lock.go`, `/run/interguard/HUB.lock`); a hub refuses taken interface names
   (`hub/netlink_linux.go`). Example: `examples/multi-wan/`. wireguard-go's sockets keep the
   VRF binding of `ip vrf exec` unchanged (`conn/vrf_linux_integration_test.go`).
 - `conn/bindtodevice_bench.go`, build tag `interguard_bench` only: stands in for `ip vrf exec`
@@ -71,7 +88,41 @@ Landed so far:
   Actions in `.github/workflows/` (`ci.yml`, `release.yml` with draft releases, manual
   `tests.yml` for root tests), `tests/package/install-deb.sh`.
 
-Not done yet: UAPI set extension keys, `igctl`. Next steps up to 1.0.0 are in
+- Live reload (`hub/reload.go`, `reload.go`): SIGHUP reloads the config file;
+  `planReload` (pure: old config, new config, running state from `get=1`) gives ordered
+  actions (removals, hub settings, changes, additions), each applied as one `set=1`.
+  Endpoints are compared file to file, everything else running state to file, so live
+  UAPI changes are reverted. `interguard reload HUB` (`hubctl.Reload`) signals the PID of the lock file and
+  waits for `/run/interguard/HUB.reload`; the unit's `ExecReload` runs it.
+
+- `hub/resolver.go`: endpoints given by host name are resolved in the background (one
+  goroutine per hub; backoff 5 s to 2 min, then a check every 30 s while the last handshake
+  is older than 135 s); a state machine ticked with an injectable clock and resolver.
+  `writePeer` and `planReload` only write literal endpoints. DNS goes through the WAN VRF.
+
+- `hubstate/`: reads a hub's state from its UAPI socket (`get=1`) into Go structs, dropping
+  private and preshared keys while parsing; `hubstate.JSON` is the documented JSON
+  (`schema: 1`, golden test in `hubstate/testdata/`). `interguard status [--json]` uses it;
+  `igctl show` and the metrics use it too. WAN VRF and PID of a hub: `hubstate/vrf.go`.
+- `iglog/`: InterGuard's own log lines, `LEVEL: message key=value` with stable keys (`hub`,
+  `interface`, `peer` = 8 base64 characters, `reason`, `error`, `from`, `to`). Use it for
+  every new message outside `device/`; never log key material
+  (`TestLogsHoldNoKeys`). Lines of the inherited wireguard-go code keep their format.
+
+- `igctl` (`cmd/igctl/`): second binary. `genkey`/`pubkey`/`genpsk`, `show [--json]`
+  (`hubstate`), `peer add|set|remove` (checked with `config.ParsePeer`, the rules of a
+  `[Peer]` section, then one `set=1` through `hubstate.Set`; `add` writes the peer like
+  the hub does at start, `hub.PeerUAPI`), `reload` (`hubctl.Reload`). Shared with
+  `interguard`: `hubctl/` (hub names, lock and PID, reload client, config path),
+  `buildinfo/` (version output). Exit status 0, 1 error, 2 usage.
+- Metrics: atomic counters in `device/counters.go` (one-line hooks in `receive.go`,
+  `send.go`, `timers.go`, `device.go`), reported by `get=1`, parsed by `hubstate`;
+  `igctl metrics` / `igctl exporter` (`cmd/igctl/metrics.go`, `exporter.go`) write the
+  Prometheus text format themselves (no dependency; golden test). The hub serves no HTTP
+  (it runs in its WAN VRF). `contrib/systemd/interguard-exporter.service` runs the
+  exporter with no capability (`setpriv` after `ip vrf exec`). Port 10064.
+
+Next steps up to 1.0.0 are in
 [`docs/roadmap.md`](docs/roadmap.md).
 
 To pull upstream fixes: `git fetch upstream && git merge upstream/master`, then rewrite any
@@ -111,16 +162,19 @@ What InterGuard changes:
 2. **Send path**: `RoutineReadFromTUN` becomes per peer. No `allowedips.Lookup(dst)`: every
    packet read from a peer's TUN is for that peer.
 3. **Receive path**: `RoutineSequentialReceiver` writes to `peer.tun`. The
-   `allowedips.Lookup(src) == peer` check is removed by default (needed for BGP prefixes and
-   IPv6 link-local / BGP unnumbered). An optional per-peer source filter may be added.
+   `allowedips.Lookup(src) == peer` check is removed for peers with their own TUN (needed for
+   BGP prefixes and IPv6 link-local / BGP unnumbered). No per-peer source filter: `AllowedIPs`
+   in `[Peer]` was removed in 0.2.0; anti-spoofing is nftables on each interface
+   (`docs/operations.md`, "Anti-spoofing").
 4. **Carrier**: `TUNSETCARRIER` follows handshake / session state.
 5. **Config**: a wg-quick-like file where `[Interface]` is renamed `[Hub]`
-   (`PrivateKey`, `ListenPort`, `Prefix`, `FwMark`), and `igctl`. UAPI gains
-   device key `prefix=` and per-peer keys `interface_name=`, `mtu=`,
-   `address=`, `vrf=`, `source_filter=`. `get=1` output stays compatible so `wg show` keeps
-   working for keys, endpoints and handshakes.
+   (`PrivateKey` or `PrivateKeyFile`, `ListenPort`, `Prefix`, `FwMark`, `OverlayVRF`), and
+   `igctl`. UAPI gains device keys `prefix=`, `overlay_vrf=` and per-peer keys
+   `interface_name=`, `mtu=`, `replace_addresses=`, `address=`, `vrf=`, `dead_timeout=`.
+   `get=1` output stays compatible so `wg show` keeps working for keys, endpoints and
+   handshakes.
 6. **VRFs**: underlay, no config key: the hub is launched in its WAN VRF with
-   `ip vrf exec <vrf> interguard ...`, so its UDP socket lives there; overlay, each peer interface is enslaved to its `VRF` via netlink, with addresses, MTU and link up
+   `ip vrf exec <vrf> interguard ...`, so its UDP socket lives there; overlay, each peer interface is enslaved to its `VRF` (or the hub's `OverlayVRF`) via netlink, with addresses, MTU and link up
    done by the daemon. VRFs themselves are managed by the administrator.
 
 ## Working conventions
@@ -141,11 +195,12 @@ What InterGuard changes:
 ## Commands
 
 ```sh
-make                 # build ./interguard (static, version from git describe)
+make                 # build ./interguard and ./igctl (static, version from git describe)
 go test ./...        # unit tests
 make lint            # gofmt, go vet, staticcheck
 make package         # .deb/.rpm/tarballs in dist/ (goreleaser snapshot)
 ./interguard check examples/wan1.conf
+./igctl show                                   # running hubs (root)
 ```
 
 Tests that need root (real interfaces). As a normal user they run in a user namespace, so
@@ -178,6 +233,9 @@ Note: on the dev machine `app0`, Go is installed in `~/.local/go` (PATH set in
 - [`docs/configuration.md`](docs/configuration.md): config file and UAPI keys (draft).
 - [`docs/testing.md`](docs/testing.md): test levels, the FRR BGP bench (`tests/bgp/`).
 - [`docs/multi-wan.md`](docs/multi-wan.md): one hub per WAN VRF, systemd, WAN preference.
+- [`docs/mesh.md`](docs/mesh.md): InterGuard on every router of a full mesh, rules and traps,
+  BGP unnumbered (tested); example in `examples/mesh/`, generated by its `gen.sh` and
+  checked by `mesh_example_test.go`.
 - [`docs/operations.md`](docs/operations.md): install, first config, systemd, logs, status,
   upgrade, uninstall, troubleshooting.
 - [`CHANGELOG.md`](CHANGELOG.md), [`NOTICE`](NOTICE).

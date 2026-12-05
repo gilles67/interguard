@@ -1,0 +1,7 @@
+# VRF of WAN 2 (ISP B): the uplink eth-w2 and hub wan2's UDP socket.
+[NetDev]
+Name=vrf-wan2
+Kind=vrf
+
+[VRF]
+Table=102

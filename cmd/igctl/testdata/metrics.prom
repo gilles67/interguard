@@ -1,0 +1,57 @@
+# HELP interguard_hub_up 1 if the hub answers on its UAPI socket, 0 if not (stopped, or not responding).
+# TYPE interguard_hub_up gauge
+interguard_hub_up{hub="wan1"} 1
+interguard_hub_up{hub="wan2"} 0
+# HELP interguard_hub_info Always 1, with the hub's public key, WAN VRF and overlay VRF as labels.
+# TYPE interguard_hub_info gauge
+interguard_hub_info{hub="wan1",public_key="nBqa9pQZoo82OOXB8+0ZayeIEdcrgbJ1StyINQrVNT8=",wan_vrf="vrf-wan1",overlay_vrf="vrf-core",prefix="w1-",listen_port="51820"} 1
+# HELP interguard_hub_peers Number of peers of the hub.
+# TYPE interguard_hub_peers gauge
+interguard_hub_peers{hub="wan1"} 3
+# HELP interguard_hub_invalid_mac1_packets_total Handshake messages dropped for an invalid mac1 (not made for this hub's key).
+# TYPE interguard_hub_invalid_mac1_packets_total counter
+interguard_hub_invalid_mac1_packets_total{hub="wan1"} 1234
+# HELP interguard_hub_rate_limited_handshakes_total Handshake messages refused by the rate limiter (only active under load).
+# TYPE interguard_hub_rate_limited_handshakes_total counter
+interguard_hub_rate_limited_handshakes_total{hub="wan1"} 56
+# HELP interguard_hub_cookie_replies_sent_total Cookie replies sent to handshake messages without a valid mac2, under load.
+# TYPE interguard_hub_cookie_replies_sent_total counter
+interguard_hub_cookie_replies_sent_total{hub="wan1"} 78
+# HELP interguard_hub_under_load_seconds_total Time spent under load (handshake queue filling), in seconds.
+# TYPE interguard_hub_under_load_seconds_total counter
+interguard_hub_under_load_seconds_total{hub="wan1"} 12.345
+# HELP interguard_hub_under_load 1 while the hub is under load (cookies required for handshakes), else 0.
+# TYPE interguard_hub_under_load gauge
+interguard_hub_under_load{hub="wan1"} 0
+# HELP interguard_peer_receive_bytes_total Bytes received from the peer (UDP payload).
+# TYPE interguard_peer_receive_bytes_total counter
+interguard_peer_receive_bytes_total{hub="wan1",interface="",peer="0hiBD+5/b2bo+rXTT9i+zBJO43z9f+kps7/YxmICPW4="} 0
+interguard_peer_receive_bytes_total{hub="wan1",interface="w1-lyon",peer="vpLXa2CL958R9k+OOEylQxrDAE0mEfTdeDFsfHxWAyU="} 0
+interguard_peer_receive_bytes_total{hub="wan1",interface="w1-paris",peer="q/fHJtlDQ446VMIOXW1kulWKkJ3Q4ulH05MhdL1Bgvs="} 1258291
+# HELP interguard_peer_transmit_bytes_total Bytes sent to the peer (UDP payload).
+# TYPE interguard_peer_transmit_bytes_total counter
+interguard_peer_transmit_bytes_total{hub="wan1",interface="",peer="0hiBD+5/b2bo+rXTT9i+zBJO43z9f+kps7/YxmICPW4="} 0
+interguard_peer_transmit_bytes_total{hub="wan1",interface="w1-lyon",peer="vpLXa2CL958R9k+OOEylQxrDAE0mEfTdeDFsfHxWAyU="} 0
+interguard_peer_transmit_bytes_total{hub="wan1",interface="w1-paris",peer="q/fHJtlDQ446VMIOXW1kulWKkJ3Q4ulH05MhdL1Bgvs="} 3584
+# HELP interguard_peer_last_handshake_timestamp_seconds Unix time of the last completed handshake, 0 if none yet.
+# TYPE interguard_peer_last_handshake_timestamp_seconds gauge
+interguard_peer_last_handshake_timestamp_seconds{hub="wan1",interface="",peer="0hiBD+5/b2bo+rXTT9i+zBJO43z9f+kps7/YxmICPW4="} 0
+interguard_peer_last_handshake_timestamp_seconds{hub="wan1",interface="w1-lyon",peer="vpLXa2CL958R9k+OOEylQxrDAE0mEfTdeDFsfHxWAyU="} 0
+interguard_peer_last_handshake_timestamp_seconds{hub="wan1",interface="w1-paris",peer="q/fHJtlDQ446VMIOXW1kulWKkJ3Q4ulH05MhdL1Bgvs="} 1764540000.000005
+# HELP interguard_peer_handshake_timeouts_total Handshake initiations sent to the peer that got no answer in time.
+# TYPE interguard_peer_handshake_timeouts_total counter
+interguard_peer_handshake_timeouts_total{hub="wan1",interface="",peer="0hiBD+5/b2bo+rXTT9i+zBJO43z9f+kps7/YxmICPW4="} 2
+interguard_peer_handshake_timeouts_total{hub="wan1",interface="w1-lyon",peer="vpLXa2CL958R9k+OOEylQxrDAE0mEfTdeDFsfHxWAyU="} 17
+interguard_peer_handshake_timeouts_total{hub="wan1",interface="w1-paris",peer="q/fHJtlDQ446VMIOXW1kulWKkJ3Q4ulH05MhdL1Bgvs="} 0
+# HELP interguard_peer_carrier_up 1 if the peer's interface has carrier (the tunnel works), else 0.
+# TYPE interguard_peer_carrier_up gauge
+interguard_peer_carrier_up{hub="wan1",interface="w1-lyon",peer="vpLXa2CL958R9k+OOEylQxrDAE0mEfTdeDFsfHxWAyU="} 0
+interguard_peer_carrier_up{hub="wan1",interface="w1-paris",peer="q/fHJtlDQ446VMIOXW1kulWKkJ3Q4ulH05MhdL1Bgvs="} 1
+# HELP interguard_peer_carrier_up_changes_total Times the carrier of the peer's interface went up.
+# TYPE interguard_peer_carrier_up_changes_total counter
+interguard_peer_carrier_up_changes_total{hub="wan1",interface="w1-lyon",peer="vpLXa2CL958R9k+OOEylQxrDAE0mEfTdeDFsfHxWAyU="} 3
+interguard_peer_carrier_up_changes_total{hub="wan1",interface="w1-paris",peer="q/fHJtlDQ446VMIOXW1kulWKkJ3Q4ulH05MhdL1Bgvs="} 5
+# HELP interguard_peer_carrier_down_changes_total Times the carrier of the peer's interface went down.
+# TYPE interguard_peer_carrier_down_changes_total counter
+interguard_peer_carrier_down_changes_total{hub="wan1",interface="w1-lyon",peer="vpLXa2CL958R9k+OOEylQxrDAE0mEfTdeDFsfHxWAyU="} 4
+interguard_peer_carrier_down_changes_total{hub="wan1",interface="w1-paris",peer="q/fHJtlDQ446VMIOXW1kulWKkJ3Q4ulH05MhdL1Bgvs="} 4

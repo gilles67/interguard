@@ -8,7 +8,8 @@ set -e
 
 case "$1" in
 purge)
-	rm -f /etc/systemd/system/multi-user.target.wants/interguard@*.service
+	rm -f /etc/systemd/system/multi-user.target.wants/interguard@*.service \
+		/etc/systemd/system/multi-user.target.wants/interguard-exporter.service
 	;;
 esac
 

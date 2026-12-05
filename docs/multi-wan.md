@@ -5,6 +5,9 @@ both, with BGP choosing the path and failing over when an uplink dies. The files
 example are in [`examples/multi-wan/`](../examples/multi-wan/); the BGP bench runs that exact
 setup (`tests/bgp/run.sh --scenario multiwan`, see [testing.md](testing.md)).
 
+Here the remote sites run standard WireGuard. When every router runs InterGuard, with one
+hub per WAN and tunnels between every pair of routers, see [mesh.md](mesh.md).
+
 ## Principle
 
 ```
@@ -27,12 +30,16 @@ setup (`tests/bgp/run.sh --scenario multiwan`, see [testing.md](testing.md)).
 - **One hub per WAN.** Each hub is one `interguard` process with its own config file,
   `/etc/interguard/<hub>.conf`, its own private key and UDP port, and its own interface
   prefix (`w1-`, `w2-`) so that interface names never collide.
-- **The underlay VRF is chosen at launch, not in the config.** Each hub is started with
+- **Two VRFs per hub, with different jobs.** The **WAN VRF** (underlay) is where the hub's
+  UDP socket lives; the **overlay VRF** is where its peer interfaces go and BGP runs. They
+  must differ: `interguard check` warns when they are the same.
+- **The WAN VRF is chosen at launch, not in the config.** Each hub is started with
   `ip vrf exec <wan-vrf> interguard <hub>`, so its UDP socket sends and receives through
-  that WAN only. Both hubs can then use the same port. There is no `UnderlayVRF` key.
-- **The overlay lives in `vrf-core`.** Every hub puts its peer interfaces there (`VRF =
-  vrf-core` in `[Peer]`), next to the LAN, and FRR runs BGP in that VRF: one session per
-  remote site and per WAN.
+  that WAN only. Both hubs can then use the same port. systemd takes the name from
+  `WAN_VRF` in `/etc/interguard/<hub>.env`; there is no `UnderlayVRF` key.
+- **The overlay lives in `vrf-core`.** Every hub puts its peer interfaces there
+  (`OverlayVRF = vrf-core` in `[Hub]`), next to the LAN, and FRR runs BGP in that VRF: one
+  session per remote site and per WAN.
 - **Failover is plain routing.** BFD (under a second) and InterGuard carrier
   (`DeadTimeout`) take a dead WAN's sessions down; BGP moves traffic to the other WAN; when
   the WAN returns, sessions come back and the preferred path is used again.
@@ -60,7 +67,7 @@ behaviours are worth knowing, neither of which breaks VRFs:
 At startup each hub logs where its port is:
 
 ```
-INFO: (wan1) ... UDP port 51820 in WAN VRF vrf-wan1
+INFO: hub started hub=wan1 interfaces=2 port=51820 wan_vrf=vrf-wan1
 ```
 
 and `interguard status` shows it: `hub wan1 (WAN VRF vrf-wan1): ...`.
@@ -119,19 +126,24 @@ makes `ip vrf exec` fail.
 ## 2. Configure the hubs
 
 `/etc/interguard/wan1.conf` and `wan2.conf` (see the example files): same `ListenPort`,
-different `Prefix`, different `PrivateKey`, one `[Peer]` per site with that site's
-interface for this WAN, and `VRF = vrf-core`. Check them:
+different `Prefix`, a different private key (`PrivateKeyFile = wan1.key`, `wan2.key`),
+`OverlayVRF = vrf-core`, and one `[Peer]` per site with that site's interface for this
+WAN. Generate the keys with `(umask 077; igctl genkey > /etc/interguard/wan1.key)`, and the
+same for `wan2.key`.
 
-```sh
-interguard check /etc/interguard/wan1.conf
-interguard check /etc/interguard/wan2.conf
-```
-
-Then tell each hub its WAN VRF, in `/etc/interguard/<hub>.env`:
+Tell each hub its WAN VRF, in `/etc/interguard/<hub>.env`:
 
 ```sh
 echo WAN_VRF=vrf-wan1 > /etc/interguard/wan1.env
 echo WAN_VRF=vrf-wan2 > /etc/interguard/wan2.env
+```
+
+Check them. `check` reads `wan1.env` next to `wan1.conf`, prints both VRFs (`wan vrf`,
+`overlay vrf`, and the VRF of each interface), and warns if they are the same:
+
+```sh
+interguard check /etc/interguard/wan1.conf
+interguard check /etc/interguard/wan2.conf
 ```
 
 Remote sites need **one WireGuard interface per hub** (`paris-w1.conf`, `paris-w2.conf`):
@@ -165,9 +177,9 @@ Day to day:
 
 ```sh
 systemctl status interguard@wan1
-journalctl -u interguard@wan1 -f      # carrier changes are INFO lines
+journalctl -u interguard@wan1 -f      # carrier changes are INFO lines (-g 'interface=w1-paris' for one)
 interguard status                     # every hub, its WAN VRF and its peers
-wg show wan1                          # keys, endpoints, handshakes
+igctl show wan1                       # keys, endpoints, handshakes, carrier, VRFs
 ```
 
 ### Safeguards between hubs
@@ -180,7 +192,8 @@ wg show wan1                          # keys, endpoints, handshakes
   `Interface` names already exists, before creating anything:
   `interface w1-paris (tun) already exists: another hub may use the same Prefix, or it is left
   over (ip link del w1-paris)`. Use a different `Prefix` per hub.
-- The UAPI socket of each hub is `/var/run/wireguard/<hub>.sock`, where `wg` looks for it.
+- The UAPI socket of each hub is `/var/run/wireguard/<hub>.sock`, where `igctl` (and `wg`)
+  look for it.
 
 ## 4. Route in vrf-core
 
@@ -220,6 +233,43 @@ When WAN 1 fails upstream (the hub's link stays up):
 The bench measures it (`tests/bgp/run.sh --scenario multiwan`): about 1 s to move to WAN 2,
 4 s for carrier with `DeadTimeout = 3`, and about 2 s to return to WAN 1.
 
+## DNS and the WAN VRF
+
+A hub runs inside its WAN VRF, so everything it sends, DNS queries included, goes through
+that WAN. This matters when an `Endpoint` is a host name: the hub resolves it itself
+(statically linked, it reads `/etc/resolv.conf` directly) and resolves it again when the
+site stops answering, to follow a site whose address changed.
+
+A DNS server that is only reachable from another VRF does not answer the hub:
+
+- `127.0.0.53` (systemd-resolved) listens on the loopback of the default VRF;
+- a resolver on the LAN or in `vrf-core` is not routed from `vrf-wan1`.
+
+The hub then logs, once:
+
+```
+WARNING: DNS servers in /etc/resolv.conf unreachable from VRF vrf-wan1 hub=wan1 error="..." hint="..."
+```
+
+and keeps retrying; peers whose name never resolved have no endpoint and only come up
+when the site starts the handshake. Fixes, in order of preference:
+
+1. **Addresses instead of names** in `Endpoint`, when the sites have fixed addresses. Nothing
+   to resolve, nothing to break.
+2. **A resolver reachable in each WAN VRF**: in `/etc/resolv.conf`, public or ISP resolvers
+   (`nameserver 9.9.9.9`, `nameserver 1.1.1.1`), which each hub reaches through its own
+   WAN's default route. With systemd-resolved, point `/etc/resolv.conf` at
+   `/run/systemd/resolve/resolv.conf` (the upstream servers) instead of the stub
+   (`127.0.0.53`), and make sure those servers are routed in each WAN VRF.
+3. Check from the WAN VRF, as the hub does, with the servers of `/etc/resolv.conf`
+   (`dig` reads it like the hub; `getent` or `ping` may go through systemd-resolved
+   instead and prove nothing):
+
+   ```sh
+   ip vrf exec vrf-wan1 dig vpn.paris.example.com
+   ip vrf exec vrf-wan1 dig @9.9.9.9 vpn.paris.example.com     # one given server
+   ```
+
 ## Troubleshooting
 
 | Symptom | Check |
@@ -232,4 +282,5 @@ The bench measures it (`tests/bgp/run.sh --scenario multiwan`): about 1 s to mov
 | No handshake on one WAN | `ss -uanp \| grep 51820` must show `0.0.0.0%vrf-wanN:51820` for each hub; `ip route show vrf vrf-wanN` needs a default route; `ip route get <site address> vrf vrf-wanN` must leave through that WAN; firewall rules on that WAN |
 | Interfaces stay `NO-CARRIER` | `interguard status` gives the reason; no handshake yet means the endpoint or the remote's keys; `nothing received` means the remote sends no keepalives (`PersistentKeepalive` on the remote side) |
 | Sessions up but traffic on the wrong WAN | `show bgp vrf vrf-core ipv4 unicast PREFIX` on the hub and on the site: local-preference and AS path of each path |
+| `DNS servers in /etc/resolv.conf unreachable from VRF vrf-wanN`, or a peer `does not resolve` | the hub's DNS goes through its WAN VRF: see [DNS and the WAN VRF](#dns-and-the-wan-vrf) |
 | BGP in vrf-core never establishes | `vtysh -c 'show bgp vrf vrf-core summary'`; the peer interfaces must be in `vrf-core` (`ip -d link show w1-paris` shows `vrf_slave`); `ping -I vrf-core <site tunnel address>` |

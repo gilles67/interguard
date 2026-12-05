@@ -73,8 +73,11 @@ uplink fails.
 - The AllowedIPs source address check is removed by default (equivalent to
   `0.0.0.0/0, ::/0` on every interface). This is required for BGP, which announces arbitrary
   prefixes, and for IPv6 link-local addresses (BGP unnumbered).
-- Option: an optional per-peer source filter (`allowed_ip` kept but local to the peer, a
-  small trie per peer instead of the global one) for those who want anti-spoofing.
+- No per-peer source filter. One existed in 0.1.0 (`AllowedIPs` in `[Peer]`, a small trie
+  per peer) and was removed in 0.2.0: a fixed list must repeat every prefix a site may
+  announce, and it drops legitimate traffic when BGP sends a site's traffic through another
+  site during a failover. Anti-spoofing belongs to the firewall, per interface: see the
+  nftables recipe in [operations.md](operations.md#anti-spoofing).
 
 ### 4. Shared UDP and demultiplexing
 
@@ -97,10 +100,14 @@ uplink fails.
 ### 6. Configuration
 
 - The wg-quick `[Interface]` section is renamed `[Hub]`, since it no longer
-  describes an interface but the shared UDP side. It gains `Prefix`.
-- UAPI extended with device key `prefix=` and per-peer keys
-  `interface_name=`, `mtu=`, `address=`, `vrf=`, `source_filter=`. See
-  [configuration.md](configuration.md).
+  describes an interface but the shared UDP side. It gains `Prefix`, and in 0.2.0
+  `OverlayVRF` (default overlay VRF of the peer interfaces) and `PrivateKeyFile`.
+- UAPI extended with device keys `prefix=`, `overlay_vrf=` and per-peer keys
+  `interface_name=`, `mtu=`, `replace_addresses=`, `address=`, `vrf=`, `dead_timeout=`,
+  applied live (done in 0.2.0). `device/` parses them and keeps the wanted state; an
+  `InterfaceManager` set by `hub/` does the TUN and netlink work, so `device/` stays free of
+  netlink. The hub starts by sending its whole config as one `set=1`, so creating an
+  interface at startup and live is the same code. See [configuration.md](configuration.md).
 - `wg setconf` / `wg set` do not know these keys. Hence a small `igctl` tool and/or a config
   file read by the daemon. `wg show` stays usable for keys, endpoints and handshakes because
   `get=1` output stays compatible.
@@ -120,30 +127,32 @@ uplink fails.
 2. TUN per peer and removal of the AllowedIPs lookup on send and receive; adapt unit tests
    (`device_test.go` uses `tuntest`). **Done** (`device/peer_tun.go`, `Peer.AttachTUN`;
    peers without their own TUN keep the upstream behaviour).
-3. Per-peer UAPI keys, `prefix`, and a daemon without a global TUN. **Daemon done**
-   (`hub/`, `main.go`); UAPI keys to do.
+3. Per-peer UAPI keys, `prefix`, and a daemon without a global TUN. **Done** (`hub/`,
+   `main.go`, `device/uapi_interguard.go`, 0.2.0).
 4. Carrier handling tied to handshake state. **Done** (`device/peer_carrier.go`,
    `tun/carrier_linux.go`, `DeadTimeout`, `interguard status`).
 5. Netlink: addresses, MTU, overlay VRF. **Done** (`hub/netlink_linux.go`).
-6. `igctl` / config file with `[Hub]`. **Config file done** (`config/`); `igctl` to do.
+6. `igctl` / config file with `[Hub]`. **Done** (`config/`, `cmd/igctl/`).
 7. Linux integration test: namespaces, two hubs in two WAN VRFs, two remote peers,
-   FRR running BGP on each interface, failover when one WAN goes down. **Partly done**:
-   `tests/hub-netns.sh` (one hub, two wireguard-go peers, ping, VRF, source filter, peer
-   removal) and `tests/bgp/` (one hub, two FRR sites, eBGP + BFD, failover when a site
+   FRR running BGP on each interface, failover when one WAN goes down. **Done**:
+   `tests/hub-netns.sh` (one hub, two wireguard-go peers, ping, VRF, any source accepted
+   and the nftables anti-spoofing recipe, peer removal) and `tests/bgp/` (one hub, two FRR sites, eBGP + BFD, failover when a site
    goes down, also with the peer interfaces in a VRF), and the `multiwan` scenario: two hubs
    in two WAN VRFs, two sites over both WANs, failover from WAN 1 to WAN 2 and back; see
-   [testing.md](testing.md) and [multi-wan.md](multi-wan.md). **Done.**
+   [testing.md](testing.md) and [multi-wan.md](multi-wan.md). A `mesh` scenario follows in
+   0.3.0.
 8. Packaging and first release (0.1.0): static binaries, .deb/.rpm, systemd unit, CI and
    draft releases on GitHub. **Done** ([operations.md](operations.md)).
 
-The plan from 0.1.0 to a stable 1.0.0 (live reload, `igctl`, robustness, performance,
-freeze) is in [roadmap.md](roadmap.md).
+The plan from 0.1.0 to a stable 1.0.0 is in [roadmap.md](roadmap.md): 0.2.0 (live reload,
+`igctl`, metrics, mesh guide) is done; robustness, performance and the 1.0 freeze follow.
 
 ## Caveats
 
 - Compatibility: the remote side can stay a standard WireGuard (kernel or wireguard-go). It
   only needs `AllowedIPs = 0.0.0.0/0, ::/0` for the hub key on a dedicated
-  interface. The wire protocol is unchanged.
+  interface. The wire protocol is unchanged. Both sides can also run InterGuard
+  ([mesh.md](mesh.md)).
 - Performance: parallel encryption and Linux TUN GSO/GRO are kept, so no regression is
   expected; wireguard-go is still slower than the kernel module.
 - Within one hub, each peer needs a unique public key. With one hub per
@@ -156,8 +165,9 @@ freeze) is in [roadmap.md](roadmap.md).
    Decided: the daemon reads the config file and does the netlink setup itself.
 2. Should the daemon create missing VRFs, or only attach interfaces to them?
    Current behaviour: only attach; a missing VRF is a startup error.
-3. Per-peer optional source filter in v1? Implemented: `AllowedIPs` in `[Peer]`, kept in a
-   per-peer trie.
+3. Per-peer optional source filter in v1? Decided: no. Implemented in 0.1.0 (`AllowedIPs` in
+   `[Peer]`, kept in a per-peer trie), removed in 0.2.0 because it does not fit BGP
+   routers (see change 3); anti-spoofing is done with nftables on each interface.
 4. One process per hub is assumed (one systemd unit per WAN, each wrapped in
    `ip vrf exec`). Several hubs in one process would need per-socket VRF binding
    and is out of scope for v1. Implemented that way: `interguard@.service`, one lock per

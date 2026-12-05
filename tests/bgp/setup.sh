@@ -59,7 +59,10 @@ done
 
 (
 	umask 077
-	for name in hub site1 site2; do
+	# The hub's keys with igctl, the sites' (standard WireGuard) with wg.
+	"$IGCTL" genkey >"$STATE/hub.key"
+	"$IGCTL" pubkey <"$STATE/hub.key" >"$STATE/hub.pub"
+	for name in site1 site2; do
 		wg genkey >"$STATE/$name.key"
 		wg pubkey <"$STATE/$name.key" >"$STATE/$name.pub"
 	done
@@ -94,6 +97,7 @@ EOF
 		[[ -n $vrf ]] && echo "VRF = $vrf"
 	done
 } >"$STATE/interguard/hub.conf"
+chmod 600 "$STATE/interguard/hub.conf" # it holds the private key
 "$INTERGUARD" check "$STATE/interguard/hub.conf" >/dev/null
 
 INTERGUARD_CONFIG_DIR=$STATE/interguard LOG_LEVEL=verbose \

@@ -7,10 +7,10 @@ InterGuard has several levels of tests, from the cheapest to the most complete.
 | Unit tests | `go test ./...` | Go |
 | Race detector | `go test -race ./...` | Go, gcc |
 | Kernel integration (TUN, netlink, carrier) | `unshare -Urn go test -tags integration ./hub ./tun` | Go, user namespaces |
-| Tunnels in network namespaces | `tests/hub-netns.sh` | Go, wg, user namespaces |
+| Tunnels in network namespaces (incl. live reload, `igctl peer` and the metrics exporter) | `tests/hub-netns.sh` | Go, wg, user namespaces, socat or python3 (UAPI socket), curl or python3 (exporter); nft optional (anti-spoofing recipe); the host-name endpoint checks run only as a normal user (they need the script's own mount namespace) |
 | BGP bench with FRR | `tests/bgp/run.sh` | Go, wg, FRR, user namespaces |
 | Lint | `make lint` | Go, staticcheck |
-| Package install | `make package && tests/package/install-deb.sh` | goreleaser, podman or docker |
+| Package install and upgrade | `make package && tests/package/install-deb.sh`, `tests/package/upgrade-deb.sh OLD.deb` | goreleaser, podman or docker |
 
 None of the test scripts needs `sudo` when user namespaces are enabled (the default on Debian): the
 scripts re-execute themselves in a user namespace in which they are root, so nothing on the
@@ -19,7 +19,8 @@ host changes. As root, they also work and still stay isolated.
 ## Prerequisites
 
 - **Go**, the version in `go.mod` or newer.
-- **wireguard-tools** (`wg`), used to generate keys and configure the wireguard-go peers.
+- **wireguard-tools** (`wg`), for the standard WireGuard peers the tests simulate (the
+  remote sites): their keys and configuration. The hub side uses `igctl`.
 - **gcc**, only for `go test -race` (cgo).
 - **FRR** 10 or newer, only for the BGP bench: `bgpd`, `bfdd`, `zebra`, `mgmtd` and
   `vtysh`. From the official repository, on Debian 13 (trixie):
@@ -91,9 +92,10 @@ tests/bgp/run.sh --scenario vrf      # one scenario: default, vrf, multiwan or a
 tests/bgp/run.sh --shell             # build the bench and open a shell in it
 ```
 
-The first run builds `interguard` from the working tree and wireguard-go from
-`upstream/master` into `$TMPDIR/interguard-bgp-bin` (`/tmp` by default). Set `INTERGUARD`
-and `WIREGUARD_GO` to use other binaries.
+The first run builds `interguard` and `igctl` from the working tree and wireguard-go from
+`upstream/master` into `$TMPDIR/interguard-bgp-bin` (`/tmp` by default). Set `INTERGUARD`,
+`IGCTL` and `WIREGUARD_GO` to use other binaries. The hubs' keys come from `igctl`, the
+sites' from `wg`.
 
 `--shell` is the way to explore by hand. Inside, for example:
 
@@ -101,6 +103,7 @@ and `WIREGUARD_GO` to use other binaries.
 ip netns exec hub vtysh -N hub                       # FRR CLI of the hub
 ip netns exec site1 vtysh -N site1 -c 'show bgp summary'
 $INTERGUARD status hub                               # InterGuard per-peer state
+$IGCTL show hub                                      # the same, in detail
 ip -n hub link show ig-site1                         # NO-CARRIER or LOWER_UP
 ip netns exec site1 ping -I 192.168.1.1 192.168.2.1
 kill $(cat /run/igbench/site1-wireguard-go.pid)      # cut site1
@@ -130,6 +133,10 @@ For each scenario:
   affected.
 - **d.** site1's wireguard-go is restarted: carrier (<= 5 s), BFD, BGP, routes (<= 60 s)
   and the ping come back.
+- **e.** The hub's file is changed for site1 only (`MTU = 1400`) and the hub reloaded with
+  `interguard reload hub`: the new MTU is set, and neither BGP session flaps (FRR's counts
+  of established and dropped sessions do not change, and both have been up for longer than
+  the time since the reload).
 
 For `multiwan`, run.sh checks:
 
@@ -180,8 +187,8 @@ Things to know when reading the times:
 `$TMPDIR/interguard-bgp-logs`, i.e. `/tmp/interguard-bgp-logs`), one directory per
 scenario:
 
-- `hub-interguard.log`: InterGuard, with `INFO:` lines for every carrier change and its
-  reason;
+- `hub-interguard.log`: InterGuard, with an `INFO: carrier up|down ... reason=...` line
+  for every carrier change;
 - `site1-wireguard-go.log`, `site2-wireguard-go.log`;
 - `NS-DAEMON.log` for each FRR daemon (`hub-bgpd.log`, `site1-bfdd.log`...), and
   `NS-frr-start.log` for startup and config loading.
@@ -235,16 +242,35 @@ wireguard-go that we keep as upstream has it. Our own packages get every check.
 container that runs systemd (podman, rootless is fine, or docker), and checks what an
 administrator sees:
 
-- `iproute2` comes with the package, `interguard version` works, the binary is static;
+- `iproute2` comes with the package, `wireguard-tools` is not needed, `interguard version`
+  and `igctl version` work, both binaries are static;
 - `systemctl cat interguard@` and `systemd-analyze verify` on the unit;
 - `/etc/interguard` is mode 700 with the examples as conffiles, and nothing started;
-- a hub made from the packaged example starts with `systemctl enable --now`, creates its
-  interface, answers `interguard status`, logs to the journal, and removes its interface on
-  stop (without a WAN VRF: `ip vrf exec` cannot run in a container);
+- a hub made from the packaged example, with keys from `igctl genkey`, starts with
+  `systemctl enable --now`, creates its interface, answers `interguard status` and
+  `igctl show`, logs to the journal, and removes its interface on stop (without a WAN VRF:
+  `ip vrf exec` cannot run in a container);
+- `interguard-exporter.service` is not enabled by the install, passes `systemd-analyze
+  verify`, serves the hub's metrics once started, and runs `igctl` without any
+  capability; `igctl metrics` works;
 - reinstalling leaves the hub running and prints the restart command; `apt remove` stops
-  it and keeps the config; `apt purge` removes its enable link.
+  the hub and the exporter and keeps the config; `apt purge` removes their enable links.
 
 `IMAGE=debian:bookworm-slim tests/package/install-deb.sh` tries another release.
+
+`tests/package/upgrade-deb.sh OLD.deb [NEW.deb]` checks an upgrade the way the CHANGELOG
+describes it: it installs the old package, starts a hub with a config in the old format,
+upgrades, and checks that the running hub is left alone and listed, that systemd sees the
+new unit, and that after a restart the hub runs the new binary, answers `igctl show` and
+applies `systemctl reload`. Build the new package with the version it will have, so that it
+sorts above the old one; for the old one, use the release's .deb or build it from its tag:
+
+```sh
+make package VERSION=0.2.0
+git worktree add --detach /tmp/ig-v0.1.0 v0.1.0 && make -C /tmp/ig-v0.1.0 package
+tests/package/upgrade-deb.sh /tmp/ig-v0.1.0/dist/interguard_*_amd64.deb
+git worktree remove /tmp/ig-v0.1.0
+```
 
 ## Continuous integration
 
@@ -262,7 +288,9 @@ and a few minutes.
 ### Making a release
 
 1. Move the `[Unreleased]` entries of `CHANGELOG.md` into a new section
-   `## [X.Y.Z] - YYYY-MM-DD`, update the links at the bottom, and commit.
+   `## [X.Y.Z] - YYYY-MM-DD` with the release date, update the links at the bottom, and
+   commit. Before tagging, run the root tests (or the `tests.yml` workflow), the package
+   install test and the upgrade test from the previous version (above).
 2. Tag and push the tag (only that tag: `git push --tags` would also push the tags
    inherited from wireguard-go):
 
