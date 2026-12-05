@@ -90,7 +90,7 @@ func (peer *Peer) kickCarrier() {
 }
 
 // startCarrier sets the carrier down and starts the carrier goroutine. It is
-// called by AttachTUN, with the device state lock held.
+// called by AttachTUN, with the device IPC lock held.
 func (peer *Peer) startCarrier(t tun.Device) {
 	run := &carrierRun{kick: make(chan struct{}, 1), done: make(chan struct{})}
 	peer.iface.carrier.run.Store(run)

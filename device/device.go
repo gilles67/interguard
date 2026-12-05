@@ -89,6 +89,8 @@ type Device struct {
 	ipcMutex sync.RWMutex
 	closed   chan struct{}
 	log      *Logger
+
+	ifaces deviceIfaces // InterGuard: per-peer interfaces, see uapi_interguard.go
 }
 
 // deviceState represents the state of a Device.

@@ -29,6 +29,7 @@ type peerTUN struct {
 	removed atomic.Bool // the peer was removed: its TUN is closed for good
 	mtu     atomic.Int32
 	carrier peerCarrier // see peer_carrier.go
+	link    peerLink    // set through UAPI, see uapi_interguard.go
 }
 
 // tunRef boxes a tun.Device so that it fits in an atomic.Pointer.
@@ -42,11 +43,20 @@ type tunRef struct{ tun.Device }
 // the device is closed. Closing a Linux TUN deletes its interface.
 func (peer *Peer) AttachTUN(t tun.Device) error {
 	device := peer.device
-
-	// Hold the state lock so that Device.Close cannot run concurrently: it
-	// would otherwise miss this TUN or close the encryption queue under us.
+	// Same lock order as Device.Close and Device.Up.
 	device.state.Lock()
 	defer device.state.Unlock()
+	device.ipcMutex.Lock()
+	defer device.ipcMutex.Unlock()
+	return peer.attachTUNLocked(t)
+}
+
+// attachTUNLocked is AttachTUN for callers that hold device.ipcMutex, such
+// as UAPI set. That lock is enough to keep Device.Close from running
+// concurrently (it would otherwise miss this TUN or close the encryption
+// queue under us); taking the state lock here would invert the lock order.
+func (peer *Peer) attachTUNLocked(t tun.Device) error {
+	device := peer.device
 	if device.isClosed() {
 		return errors.New("device closed")
 	}

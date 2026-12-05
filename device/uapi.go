@@ -96,6 +96,7 @@ func (device *Device) IpcGetOperation(w io.Writer) error {
 		if device.net.fwmark != 0 {
 			sendf("fwmark=%d", device.net.fwmark)
 		}
+		device.ipcGetIfaces(sendf) // InterGuard keys, after the standard ones
 
 		for _, peer := range device.peers.keyMap {
 			// Serialize peer state.
@@ -124,7 +125,7 @@ func (device *Device) IpcGetOperation(w io.Writer) error {
 				sendf("allowed_ip=%s", prefix.String())
 				return true
 			})
-			peer.ipcGetCarrier(sendf) // InterGuard keys, after the standard ones
+			peer.ipcGetIfaces(sendf) // InterGuard keys, after the standard ones
 		}
 	}()
 
@@ -242,6 +243,9 @@ func (device *Device) handleDeviceLine(key, value string) error {
 		device.RemoveAllPeers()
 
 	default:
+		if ok, err := device.handleIfaceDeviceLine(key, value); ok { // InterGuard
+			return err
+		}
 		return ipcErrorf(ipc.IpcErrorInvalid, "invalid UAPI device key: %v", key)
 	}
 
@@ -399,6 +403,9 @@ func (device *Device) handlePeerLine(peer *ipcSetPeer, key, value string) error 
 		}
 
 	default:
+		if ok, err := device.handleIfacePeerLine(peer, key, value); ok { // InterGuard
+			return err
+		}
 		return ipcErrorf(ipc.IpcErrorInvalid, "invalid UAPI peer key: %v", key)
 	}
 

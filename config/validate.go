@@ -446,6 +446,10 @@ func hasIPv6(prefixes []netip.Prefix) bool {
 	return false
 }
 
+// NameProblem says why s cannot be part of a Linux interface name, or
+// returns "" if it can. Length is not checked.
+func NameProblem(s string) string { return badNameChars(s) }
+
 // badNameChars checks a string against the characters the Linux kernel
 // refuses in interface names (see dev_valid_name). It returns "" if valid.
 func badNameChars(s string) string {
