@@ -1,6 +1,8 @@
 module github.com/gilles67/interguard
 
-go 1.23.1
+go 1.26.0
+
+toolchain go1.26.11
 
 require (
 	github.com/vishvananda/netlink v1.3.1

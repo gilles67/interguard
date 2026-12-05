@@ -18,7 +18,8 @@ host changes. As root, they also work and still stay isolated.
 
 ## Prerequisites
 
-- **Go**, the version in `go.mod` or newer.
+- **Go** 1.26 or newer (the `go` line of `go.mod`). CI and releases use the patch release
+  named by its `toolchain` line.
 - **wireguard-tools** (`wg`), for the standard WireGuard peers the tests simulate (the
   remote sites): their keys and configuration. The hub side uses `igctl`.
 - **gcc**, only for `go test -race` (cgo).

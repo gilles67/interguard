@@ -5,6 +5,15 @@ All notable changes to InterGuard are listed here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0.0, a minor version
 (0.2.0) may change the config file or the command line; the changelog says how.
 
+## [Unreleased]
+
+### Changed
+
+- **Building needs Go 1.26 or newer** (was 1.23.1, the version of upstream wireguard-go).
+  The module follows the oldest Go release still supported by the Go team; CI and release
+  binaries are built with Go 1.26.11 (`toolchain` line of `go.mod`). The upstream base is
+  unchanged: wireguard-go `b3bc704`, still the head of its `master` branch.
+
 ## [0.2.1] - 2026-12-05
 
 ### Fixed
@@ -199,6 +208,7 @@ First release. InterGuard is a fork of wireguard-go, based on upstream commit `b
   config file is the only way to set up interfaces, and a change needs a restart of the hub.
 - Linux only (kernel 5.0 or newer).
 
-[Unreleased]: https://github.com/gilles67/interguard/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/gilles67/interguard/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/gilles67/interguard/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/gilles67/interguard/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/gilles67/interguard/releases/tag/v0.1.0

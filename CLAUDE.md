@@ -35,7 +35,7 @@ device, send or receive paths.
 
 0.2.0 (live reload, `igctl`, metrics, mesh guide); next is 0.3.0, robustness (see
 `docs/roadmap.md`). Upstream wireguard-go has been imported with its full history (remote
-`upstream`, https://git.zx2c4.com/wireguard-go, merged at `b3bc704`), the Go module renamed
+`upstream`, https://git.zx2c4.com/wireguard-go, merged at `b3bc704`, still upstream's `master` on 2026-12-05), the Go module renamed
 to `github.com/gilles67/interguard` and the binary to `interguard`. The plan is in
 `docs/roadmap.md` (`docs/design.md`, "Implementation plan", for the first steps). Keep this
 file up to date as packages land.
@@ -181,8 +181,14 @@ What InterGuard changes:
 
 ## Working conventions
 
-- Language: Go, same version as the upstream wireguard-go we fork from (see `go.mod` once
-  imported). Code, comments, commit messages and docs are in **English**.
+- Language: Go. The `go` line of `go.mod` is the newer of upstream wireguard-go's `go` line
+  and the oldest Go minor release the Go team still supports (the two latest minors are
+  supported; never a release candidate), as `1.N.0` so that any patch of it builds. The
+  `toolchain` line names the latest patch of that minor: CI and releases build with it
+  (`setup-go` reads it). Move both on when a Go minor release drops out of support (each
+  February and August) or after an upstream merge raises upstream's line: `go mod edit
+  -go=1.N.0 -toolchain=go1.N.P`, then fix new `go vet` / staticcheck findings. Code,
+  comments, commit messages and docs are in **English**.
 - Keep the diff against upstream small and localized (`device/`, `tun/`, `ipc/`, new
   packages). Prefer new files over rewriting upstream ones, so upstream fixes can be merged.
 - Do not change the wire protocol or the cryptography. Anything that would make us

@@ -61,7 +61,7 @@ install -d -m 700 /etc/interguard
 systemctl daemon-reload
 ```
 
-Or from source, with Go: `make && make install`.
+Or from source, with Go 1.26 or newer: `make && make install`.
 
 Check the installation:
 
