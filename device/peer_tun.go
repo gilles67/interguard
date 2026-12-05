@@ -18,6 +18,7 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
+	"syscall"
 
 	"github.com/gilles67/interguard/tun"
 )
@@ -28,8 +29,9 @@ type peerTUN struct {
 	dev     atomic.Pointer[tunRef]
 	removed atomic.Bool // the peer was removed: its TUN is closed for good
 	mtu     atomic.Int32
-	carrier peerCarrier // see peer_carrier.go
-	link    peerLink    // set through UAPI, see uapi_interguard.go
+	carrier peerCarrier                // see peer_carrier.go
+	link    peerLink                   // set through UAPI, see uapi_interguard.go
+	status  atomic.Pointer[LinkStatus] // see peer_restore.go; nil: zero
 
 	counters peerCounters // see counters.go
 }
@@ -58,6 +60,12 @@ func (peer *Peer) AttachTUN(t tun.Device) error {
 // concurrently (it would otherwise miss this TUN or close the encryption
 // queue under us); taking the state lock here would invert the lock order.
 func (peer *Peer) attachTUNLocked(t tun.Device) error {
+	return peer.attachTUNWithReason(t, "waiting for a handshake")
+}
+
+// attachTUNWithReason is attachTUNLocked with the reason given for the
+// initial carrier down.
+func (peer *Peer) attachTUNWithReason(t tun.Device, reason string) error {
 	device := peer.device
 	if device.isClosed() {
 		return errors.New("device closed")
@@ -82,7 +90,7 @@ func (peer *Peer) attachTUNLocked(t tun.Device) error {
 	device.queue.encryption.wg.Add(1) // RoutineReadFromTUN writes to the encryption queue
 	go peer.RoutineReadFromTUN(t)
 	go peer.RoutineTUNEventReader(t)
-	peer.startCarrier(t)
+	peer.startCarrier(t, reason)
 	return nil
 }
 
@@ -211,6 +219,9 @@ func (peer *Peer) RoutineTUNEventReader(t tun.Device) {
 			continue
 		}
 		mtu, err := t.MTU()
+		if errors.Is(err, syscall.ENODEV) {
+			continue // deleted from outside: the hub creates it again
+		}
 		if err != nil || mtu < 0 {
 			peer.device.log.Errorf("%v - Failed to load updated TUN MTU: %v", peer, err)
 			continue

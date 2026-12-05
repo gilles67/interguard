@@ -42,6 +42,10 @@ type LinkConfig struct {
 
 // InterfaceManager creates and configures the network interfaces of peers.
 // Its methods are called with the device's UAPI lock held, one at a time.
+//
+// When the wanted VRF does not exist, ConfigureLink returns a
+// *VRFMissingError after setting the interface down, out of any VRF and
+// without addresses (see peer_restore.go).
 type InterfaceManager interface {
 	// CreateTUN creates the TUN of peer, named name, with the given MTU,
 	// without bringing it up. It fails if the name is taken.
@@ -150,7 +154,7 @@ func (device *Device) handleIfaceDeviceLine(key, value string) (bool, error) {
 			if l.name == "" || l.vrf != "" {
 				continue
 			}
-			if err := device.ifaces.manager.ConfigureLink(l.full, l.config(old), l.config(value)); err != nil {
+			if err := peer.configureLinkLocked(l.full, l.config(old), l.config(value), true); err != nil {
 				return true, ipcErrorf(ipc.IpcErrorInvalid, "%s=%s: %v (interface %s): %v", key, value, peer, l.full, err)
 			}
 		}
@@ -255,7 +259,7 @@ func (device *Device) handleIfacePeerLine(peer *ipcSetPeer, key, value string) (
 	if l.name == "" {
 		return true, nil // applied when interface_name creates the interface
 	}
-	if err := m.ConfigureLink(l.full, before, l.config(overlay)); err != nil {
+	if err := peer.configureLinkLocked(l.full, before, l.config(overlay), true); err != nil {
 		return true, fail("interface %s: %v", l.full, err)
 	}
 	return true, nil
@@ -270,10 +274,18 @@ func (device *Device) createPeerInterface(peer *Peer, name string, fail func(str
 		if name != l.name {
 			return fail("the interface is %s: renaming is not supported (remove the peer and add it again)", l.full)
 		}
-		// Unchanged. Bring it up again, in case that failed before.
+		// Unchanged. Bring it up again, in case that failed before or it
+		// was set down from outside; not while its VRF is missing.
+		st := peer.LinkStatus()
+		if st.VRFMissing != "" {
+			device.log.Verbosef("%v - UAPI: Interface %s left down: VRF %s missing", peer, full, st.VRFMissing)
+			return nil
+		}
 		if err := device.ifaces.manager.SetLinkUp(full); err != nil {
 			return fail("interface %s: %v", full, err)
 		}
+		st.AdminDown = false
+		peer.setLinkStatus(st)
 		return nil
 	}
 	if len(full) > config.MaxInterfaceNameLen {
@@ -294,8 +306,9 @@ func (device *Device) createPeerInterface(peer *Peer, name string, fail func(str
 		return fail("%v", err)
 	}
 	// Configure the link before attaching, so that a failure leaves nothing
-	// behind: closing the unattached TUN deletes it.
-	if err := m.ConfigureLink(full, LinkConfig{}, cfg); err != nil {
+	// behind: closing the unattached TUN deletes it. A missing VRF is not a
+	// failure: the interface stays down until the VRF exists.
+	if err := peer.configureLinkLocked(full, LinkConfig{}, cfg, false); err != nil {
 		t.Close()
 		return fail("interface %s: %v", full, err)
 	}
@@ -305,6 +318,9 @@ func (device *Device) createPeerInterface(peer *Peer, name string, fail func(str
 	}
 	l.name, l.full = name, full
 	device.log.Verbosef("%v - UAPI: Interface %s created", peer, full)
+	if peer.LinkStatus().VRFMissing != "" {
+		return nil // brought up when the VRF appears (hub/restore.go)
+	}
 	if err := m.SetLinkUp(full); err != nil {
 		return fail("interface %s: %v", full, err)
 	}
@@ -393,5 +409,6 @@ func (peer *Peer) ipcGetIfaces(sendf func(format string, args ...any)) {
 	}
 	sendf("vrf=%s", cfg.VRF)
 	sendf("vrf_inherited=%t", l.vrf == "")
+	sendf("admin_down=%t", peer.LinkStatus().AdminDown)
 	sendf("dead_timeout=%d", time.Duration(peer.iface.carrier.deadTimeout.Load())/time.Second)
 }

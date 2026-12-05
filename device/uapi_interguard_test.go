@@ -27,6 +27,8 @@ type fakeLinks struct {
 	links map[string]*fakeLink
 	tuns  map[string]*tuntest.ChannelTUN
 	fail  map[string]error // by method name: the next call fails
+
+	missingVRFs map[string]bool // ConfigureLink returns a VRFMissingError
 }
 
 type fakeLink struct {
@@ -43,7 +45,8 @@ type namedTUN struct {
 func (t namedTUN) Name() (string, error) { return t.name, nil }
 
 func newFakeLinks() *fakeLinks {
-	return &fakeLinks{links: map[string]*fakeLink{}, tuns: map[string]*tuntest.ChannelTUN{}, fail: map[string]error{}}
+	return &fakeLinks{links: map[string]*fakeLink{}, tuns: map[string]*tuntest.ChannelTUN{}, fail: map[string]error{},
+		missingVRFs: map[string]bool{}}
 }
 
 func (f *fakeLinks) failNext(method string) error {
@@ -70,6 +73,12 @@ func (f *fakeLinks) ConfigureLink(name string, from, to LinkConfig) error {
 	f.calls = append(f.calls, fmt.Sprintf("configure %s %v -> %v", name, from, to))
 	if err := f.failNext("ConfigureLink"); err != nil {
 		return err
+	}
+	if to.VRF != "" && f.missingVRFs[to.VRF] {
+		// Like the real manager: down, out of any VRF, no addresses.
+		f.links[name].cfg = LinkConfig{MTU: to.MTU}
+		f.links[name].up = false
+		return &VRFMissingError{VRF: to.VRF}
 	}
 	f.links[name].cfg = to
 	return nil
@@ -365,10 +374,10 @@ func TestIfaceGet(t *testing.T) {
 	}
 	for _, want := range []string{
 		"\nprefix=w1-\noverlay_vrf=vrf-core\npublic_key=", // device keys before the first peer
-		"\ninterface_name=w1-paris\ncarrier=down\ncarrier_reason=waiting for a handshake\n" +
-			"mtu=1380\naddress=169.254.10.1/30\naddress=fe80::1/64\nvrf=vrf-core\nvrf_inherited=true\ndead_timeout=80\n",
+		"\ninterface_restores=0\ninterface_name=w1-paris\ncarrier=down\ncarrier_reason=waiting for a handshake\n" +
+			"mtu=1380\naddress=169.254.10.1/30\naddress=fe80::1/64\nvrf=vrf-core\nvrf_inherited=true\nadmin_down=false\ndead_timeout=80\n",
 		"\ninterface_name=w1-lyon\ncarrier=down\ncarrier_reason=waiting for a handshake\n" +
-			"mtu=1420\nvrf=\nvrf_inherited=false\ndead_timeout=0\n",
+			"mtu=1420\nvrf=\nvrf_inherited=false\nadmin_down=false\ndead_timeout=0\n",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("get lacks %q:\n%s", want, got)

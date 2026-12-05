@@ -34,6 +34,7 @@ type peerCounters struct {
 	carrierUps        atomic.Uint64 // carrier changes to up
 	carrierDowns      atomic.Uint64 // carrier changes to down (not the initial down)
 	handshakeTimeouts atomic.Uint64 // initiations that got no answer in time
+	restores          atomic.Uint64 // repairs of the interface after outside changes
 }
 
 // setUnderLoad marks the device under load from now on, for
@@ -103,5 +104,8 @@ func (peer *Peer) ipcGetCounters(sendf func(format string, args ...any)) {
 	if peer.tunDevice() != nil {
 		sendf("carrier_up_changes=%d", c.carrierUps.Load())
 		sendf("carrier_down_changes=%d", c.carrierDowns.Load())
+	}
+	if peer.iface.link.name != "" {
+		sendf("interface_restores=%d", c.restores.Load())
 	}
 }

@@ -9,8 +9,9 @@ package device
 //
 // The carrier is down until a handshake completes, and goes down again when
 // no valid session is left (keys older than RejectAfterTime, or nonces used
-// up), when nothing was received from the peer for its dead timeout, or when
-// the device is down. Without carrier, Linux reports NO-CARRIER and routing
+// up), when nothing was received from the peer for its dead timeout, when
+// the interface's VRF is missing (peer_restore.go), or when the device is
+// down. Without carrier, Linux reports NO-CARRIER and routing
 // daemons stop using the link.
 //
 // A goroutine per peer re-evaluates the state every carrierCheckInterval,
@@ -94,10 +95,13 @@ func (peer *Peer) kickCarrier() {
 // with the state sampled here, at attach time, not when it first runs: on a
 // loaded machine it may first run after the first handshake, which must
 // still count as new.
-func (peer *Peer) startCarrier(t tun.Device) {
+func (peer *Peer) startCarrier(t tun.Device, reason string) {
 	run := &carrierRun{kick: make(chan struct{}, 1), done: make(chan struct{})}
 	peer.iface.carrier.run.Store(run)
-	peer.applyCarrier(t, false, "waiting for a handshake")
+	if vrf := peer.LinkStatus().VRFMissing; vrf != "" {
+		reason = "VRF " + vrf + " missing"
+	}
+	peer.applyCarrier(t, false, reason)
 	base := peer.carrierSample()
 	peer.device.state.stopping.Add(1)
 	go peer.routineCarrier(t, run, base)
@@ -172,6 +176,9 @@ func (peer *Peer) routineCarrier(t tun.Device, run *carrierRun, last carrierSamp
 func (peer *Peer) carrierWanted(now time.Time, kp *Keypair, lastRx time.Time, newHandshake bool) (bool, string) {
 	if !peer.isRunning.Load() {
 		return false, "hub is down"
+	}
+	if vrf := peer.LinkStatus().VRFMissing; vrf != "" {
+		return false, "VRF " + vrf + " missing"
 	}
 	if kp == nil {
 		return false, "waiting for a handshake"
