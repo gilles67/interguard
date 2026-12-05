@@ -183,12 +183,17 @@ What InterGuard changes:
 
 - Language: Go. The `go` line of `go.mod` is the newer of upstream wireguard-go's `go` line
   and the oldest Go minor release the Go team still supports (the two latest minors are
-  supported; never a release candidate), as `1.N.0` so that any patch of it builds. The
+  supported; never a release candidate), as `1.N.0` so that any patch of it builds (or the
+  later patch a dependency requires: 1.26.3 for gvisor). The
   `toolchain` line names the latest patch of that minor: CI and releases build with it
   (`setup-go` reads it). Move both on when a Go minor release drops out of support (each
   February and August) or after an upstream merge raises upstream's line: `go mod edit
   -go=1.N.0 -toolchain=go1.N.P`, then fix new `go vet` / staticcheck findings. Code,
   comments, commit messages and docs are in **English**.
+- Dependencies: `go get -u` the direct ones, `go mod tidy`, `govulncheck ./...`. gvisor
+  (`tun/netstack`, upstream code we don't use) has no releases and its default branch
+  does not build with the go tool: take a commit of its `go` branch, the newest whose
+  `go` line fits ours (now `3b87f090d`, 2026-10-08; the branch needs Go 1.27 since).
 - Keep the diff against upstream small and localized (`device/`, `tun/`, `ipc/`, new
   packages). Prefer new files over rewriting upstream ones, so upstream fixes can be merged.
 - Do not change the wire protocol or the cryptography. Anything that would make us

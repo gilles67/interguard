@@ -9,9 +9,12 @@ All notable changes to InterGuard are listed here. The format follows
 
 ### Changed
 
-- **Building needs Go 1.26 or newer** (was 1.23.1, the version of upstream wireguard-go).
-  The module follows the oldest Go release still supported by the Go team; CI and release
-  binaries are built with Go 1.26.11 (`toolchain` line of `go.mod`). The upstream base is
+- **Building needs Go 1.26.3 or newer** (was 1.23.1, the version of upstream
+  wireguard-go). The module follows the oldest Go release still supported by the Go team
+  (1.26; its patch 3 is the minimum gvisor needs); CI and release binaries are built with
+  Go 1.26.11 (`toolchain` line of `go.mod`).
+- Dependencies updated: golang.org/x/crypto 0.60.0, x/net 0.63.0, x/sys 0.50.0, gvisor
+  (used only by `tun/netstack`) to its newest `go` branch commit that builds with Go 1.26. The upstream base is
   unchanged: wireguard-go `b3bc704`, still the head of its `master` branch.
 
 ## [0.2.1] - 2026-12-05
