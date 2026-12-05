@@ -96,11 +96,15 @@ Mesh:
 Observability:
 
 - `interguard status --json`, with the same fields as `igctl show --json`.
-- Optional Prometheus endpoint (`MetricsListen =` in `[Hub]`, off by default): per peer
-  bytes, last handshake, carrier state and number of carrier changes; per hub, invalid
-  packets dropped, handshakes refused by the rate limiter, time spent in "under load"
-  (cookie) mode, and handshake failures per peer, so attacks on the UDP port are alerted
-  on rather than banned.
+- Prometheus metrics, served outside the hub process: the hub runs inside its WAN VRF
+  (`ip vrf exec`), so any TCP socket it opened would be reachable from the WAN side only.
+  The hub exposes counters through UAPI `get=1`; `igctl metrics [HUB...]` prints them in
+  the Prometheus text format (for the node_exporter textfile collector), and
+  `igctl exporter --listen ADDR` serves them over HTTP for all hubs, run as its own
+  systemd unit (`interguard-exporter.service`) in the management VRF. Metrics: per peer
+  bytes, last handshake, carrier state and number of carrier changes, handshake failures;
+  per hub, invalid packets dropped, handshakes refused by the rate limiter, time spent in
+  "under load" (cookie) mode, so attacks on the UDP port are alerted on rather than banned.
 - Logs with levels and `key=value` fields (`interface=w1-paris reason="..."`), still
   readable in the journal.
 
