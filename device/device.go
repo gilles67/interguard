@@ -90,7 +90,8 @@ type Device struct {
 	closed   chan struct{}
 	log      *Logger
 
-	ifaces deviceIfaces // InterGuard: per-peer interfaces, see uapi_interguard.go
+	ifaces   deviceIfaces   // InterGuard: per-peer interfaces, see uapi_interguard.go
+	counters deviceCounters // InterGuard: see counters.go
 }
 
 // deviceState represents the state of a Device.
@@ -222,7 +223,7 @@ func (device *Device) IsUnderLoad() bool {
 	now := time.Now()
 	underLoad := len(device.queue.handshake.c) >= QueueHandshakeSize/8
 	if underLoad {
-		device.rate.underLoadUntil.Store(now.Add(UnderLoadAfterTime).UnixNano())
+		device.setUnderLoad(now) // InterGuard: counts the time under load
 		return true
 	}
 	// check if recently under load

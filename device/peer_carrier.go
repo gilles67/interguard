@@ -170,6 +170,7 @@ func (peer *Peer) applyCarrier(t tun.Device, up bool, reason string) {
 	c.mu.Lock()
 	changed := !c.known || c.up != up
 	if changed {
+		peer.countCarrier(up, !c.known)
 		c.known, c.up, c.reason = true, up, reason
 	} else if !up {
 		c.reason = reason // keep the most precise reason for status

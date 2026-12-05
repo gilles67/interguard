@@ -363,9 +363,10 @@ func (device *Device) peerWithInterface(full string) *Peer {
 	return nil
 }
 
-// ipcGetIfaces appends the InterGuard device keys to a UAPI get reply. A
-// device without an interface manager has none.
+// ipcGetIfaces appends the InterGuard device keys to a UAPI get reply: the
+// counters, then the interface keys if the device has an interface manager.
 func (device *Device) ipcGetIfaces(sendf func(format string, args ...any)) {
+	device.ipcGetCounters(sendf)
 	if device.ifaces.manager == nil {
 		return
 	}
@@ -376,6 +377,7 @@ func (device *Device) ipcGetIfaces(sendf func(format string, args ...any)) {
 // ipcGetIfaces appends the InterGuard keys of a peer with its own TUN to a
 // UAPI get reply, after the standard ones.
 func (peer *Peer) ipcGetIfaces(sendf func(format string, args ...any)) {
+	peer.ipcGetCounters(sendf)
 	if peer.tunDevice() == nil {
 		return
 	}

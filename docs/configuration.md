@@ -381,14 +381,29 @@ file (see `docs/operations.md`, "Changing a peer live").
 `get=1` output stays compatible with `wg show` and `wg showconf`: the new keys come after
 the standard ones, and `wg` ignores them.
 
-Device level, after `fwmark`:
+Device level, after `fwmark`, counters since the hub started (on any device), then the
+interface keys (on a hub):
 
 | Key | Value |
 | --- | --- |
+| `invalid_mac1_packets` | Handshake messages dropped for an invalid `mac1`: not made with our public key (scans, garbage, a peer with a wrong key for the hub). |
+| `rate_limited_handshakes` | Handshake messages refused by the per-address rate limiter, which only runs under load. |
+| `cookie_replies_sent` | Cookie replies sent: under load, a handshake message without a valid `mac2` is answered with a cookie instead of being processed. |
+| `under_load_seconds` | Total time spent under load, in seconds with 3 decimals. The hub is under load while its handshake queue is filling, and for 1 s after. |
+| `under_load` | `true` while under load now, else `false`. |
 | `prefix` | Interface name prefix, possibly empty. |
 | `overlay_vrf` | Default overlay VRF, empty for none. |
 
-Per peer with its own interface, after the standard keys:
+Per peer, after the standard keys; the carrier counters only for a peer with its own
+interface:
+
+| Key | Value |
+| --- | --- |
+| `handshake_timeouts` | Handshake initiations sent to this peer that got no answer in time (5 s): each one is retried, up to 90 s, then the hub waits for traffic. |
+| `carrier_up_changes` | Times the interface's carrier went up. |
+| `carrier_down_changes` | Times it went down (not counting the initial down when the interface is created). |
+
+Then, per peer with its own interface:
 
 | Key | Value |
 | --- | --- |
@@ -400,6 +415,10 @@ Per peer with its own interface, after the standard keys:
 | `vrf` | The VRF the interface is in, inherited or not; empty for none. |
 | `vrf_inherited` | `true` when the VRF follows `overlay_vrf`, `false` when set for this peer (`vrf=` with a name or `off`). |
 | `dead_timeout` | In seconds, `0` for off. |
+
+Counters start at 0 when the hub starts, or when a peer is added (a reload that recreates
+a peer's interface starts its counters again); they are never reset otherwise. `igctl
+metrics` turns them into Prometheus metrics (`docs/operations.md`, "Metrics").
 
 The standard `allowed_ip` key is still accepted and shown by `get=1`, but a peer with its
 own interface ignores it: it accepts any source address and sends everything written to

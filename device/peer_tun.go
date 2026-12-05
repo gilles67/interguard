@@ -30,6 +30,8 @@ type peerTUN struct {
 	mtu     atomic.Int32
 	carrier peerCarrier // see peer_carrier.go
 	link    peerLink    // set through UAPI, see uapi_interguard.go
+
+	counters peerCounters // see counters.go
 }
 
 // tunRef boxes a tun.Device so that it fits in an atomic.Pointer.
