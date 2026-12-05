@@ -92,8 +92,9 @@ check "copyright installed, NOTICE in the package" in_sh \
 check "no hub was started by the install" in_sh '[ -z "$(systemctl list-units --plain --no-legend "interguard@*")" ]'
 
 # A real hub, from the packaged example with fresh keys, without a WAN VRF.
-in_sh 'cd /etc/interguard && sed -e "s|<hub private key>|$(igctl genkey)|" \
-	-e "s|<public key of the paris site>|$(igctl genkey | igctl pubkey)|" hub.conf.example >test.conf && chmod 600 test.conf'
+in_sh 'cd /etc/interguard && (umask 077; igctl genkey > wan1.key) &&
+	sed -e "s|<public key of the paris site>|$(igctl genkey | igctl pubkey)|" hub.conf.example >test.conf && chmod 600 test.conf'
+check "igctl genkey wrote a key only root can read" in_sh '[ "$(stat -c %a /etc/interguard/wan1.key)" = 600 ] && igctl pubkey < /etc/interguard/wan1.key'
 check "interguard check on the example" in_ct interguard check /etc/interguard/test.conf
 check "systemctl enable --now interguard@test" in_ct systemctl enable --now interguard@test
 sleep 2

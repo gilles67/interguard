@@ -24,7 +24,7 @@
 # --shell builds the bench and opens a shell in it instead of running the
 # checks; the bench is torn down when the shell exits.
 #
-# Needs FRR (bgpd, bfdd), wg, Go (or prebuilt INTERGUARD and WIREGUARD_GO).
+# Needs FRR (bgpd, bfdd), wg, Go (or prebuilt INTERGUARD, IGCTL and WIREGUARD_GO).
 # Runs as a normal user if user namespaces are enabled; nothing on the host
 # changes (see env.sh). Exit code 0 if every check passed.
 
@@ -83,6 +83,7 @@ You are in the bench ($scenario). Examples:
   ip -br link; ip netns list             namespaces: hub, sites, WANs
   ip netns exec hub vtysh -N hub         FRR shell of the hub (sites likewise)
   $INTERGUARD status                     every hub, with its WAN VRF
+  $IGCTL show                          details per peer: carrier, VRF, addresses
   ip netns exec site1 ping -I 192.168.1.1 192.168.2.1    (multiwan: paris, lyon)
   ip -n wan1 link set br0 down           multiwan: cut WAN 1
 Logs: $STATE/logs. Type exit to tear the bench down.

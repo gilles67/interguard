@@ -84,7 +84,12 @@ done
 
 (
 	umask 077
-	for name in wan1 wan2 paris-w1 paris-w2 lyon-w1 lyon-w2; do
+	# The hubs' keys with igctl, the sites' (standard WireGuard) with wg.
+	for name in wan1 wan2; do
+		"$IGCTL" genkey >"$STATE/$name.key"
+		"$IGCTL" pubkey <"$STATE/$name.key" >"$STATE/$name.pub"
+	done
+	for name in paris-w1 paris-w2 lyon-w1 lyon-w2; do
 		wg genkey >"$STATE/$name.key"
 		wg pubkey <"$STATE/$name.key" >"$STATE/$name.pub"
 	done

@@ -14,7 +14,12 @@
 #               t-b: 192.168.20.1/30, fe80::1/64, in vrf-core (from OverlayVRF)
 #
 # The hub reads its private key and a's preshared key from files
-# (PrivateKeyFile, PresharedKeyFile).
+# (PrivateKeyFile, PresharedKeyFile). The hub's keys come from igctl genkey /
+# pubkey, cross-checked with wg; the sites, standard WireGuard, use wg.
+#
+# A third site, d (ns d, veth 10.0.4.0/24), is not in the config file: igctl
+# adds it live, changes its address and removes it; then a reload brings the
+# hub back to the file.
 #
 # Both tunnels use the same link-local addresses: only per-peer interfaces
 # make that possible.
@@ -33,9 +38,9 @@
 # Any source address is accepted from a peer. The anti-spoofing recipe of
 # docs/operations.md (nftables) is then tested on t-b, if nft is installed.
 #
-# Usage: tests/hub-netns.sh [INTERGUARD [WIREGUARD-GO]]
+# Usage: tests/hub-netns.sh [INTERGUARD [WIREGUARD-GO [IGCTL]]]
 #
-# Without arguments, interguard is built from this tree and wireguard-go from
+# Without arguments, interguard and igctl are built from this tree and wireguard-go from
 # the upstream/master branch (git remote "upstream"). Needs Go, wg (from
 # wireguard-tools), ip, ping, and socat or python3 (to talk to the UAPI
 # socket); nft (nftables) is optional. Run as root, or as a normal user if user
@@ -56,6 +61,7 @@ suffix=$$
 nsh=ig-hub-$suffix
 nsa=ig-a-$suffix
 nsb=ig-b-$suffix
+nsd=ig-d-$suffix
 hub=ighub$suffix
 ok=0
 failed=0
@@ -66,7 +72,7 @@ cleanup() {
 		kill "$pid" 2>/dev/null
 	done
 	wait 2>/dev/null
-	for ns in "$nsh" "$nsa" "$nsb"; do
+	for ns in "$nsh" "$nsa" "$nsb" "$nsd"; do
 		ip netns del "$ns" 2>/dev/null
 	done
 	rm -rf "$tmp"
@@ -88,6 +94,7 @@ check_not() { # check_not DESCRIPTION COMMAND...
 nh() { ip netns exec "$nsh" "$@"; }
 na() { ip netns exec "$nsa" "$@"; }
 nb() { ip netns exec "$nsb" "$@"; }
+nd() { ip netns exec "$nsd" "$@"; }
 # Programs, not functions: ip netns exec cannot run shell functions.
 ping4="ping -4 -c 3 -i 0.2 -W 2"
 ping6="ping -6 -c 3 -i 0.2 -W 2"
@@ -148,10 +155,16 @@ mkdir -p /run/netns /run/wireguard
 
 interguard=${1:-}
 wggo=${2:-}
+igctl=${3:-}
 if [[ -z $interguard ]]; then
 	echo "Building interguard..."
 	(cd "$repo" && go build -o "$tmp/interguard" .)
 	interguard=$tmp/interguard
+fi
+if [[ -z $igctl ]]; then
+	echo "Building igctl..."
+	(cd "$repo" && go build -o "$tmp/igctl" ./cmd/igctl)
+	igctl=$tmp/igctl
 fi
 if [[ -z $wggo ]]; then
 	echo "Building upstream wireguard-go..."
@@ -186,7 +199,7 @@ fi
 
 # --- underlay -----------------------------------------------------------------
 
-for ns in "$nsh" "$nsa" "$nsb"; do
+for ns in "$nsh" "$nsa" "$nsb" "$nsd"; do
 	ip netns add "$ns"
 	ip -n "$ns" link set lo up
 done
@@ -198,6 +211,11 @@ ip -n "$nsa" addr add 10.0.1.2/24 dev ul
 ip -n "$nsb" addr add 10.0.2.2/24 dev ul
 ip -n "$nsh" link set ul-a up
 ip -n "$nsh" link set ul-b up
+ip -n "$nsh" link add ul-d type veth peer name ul netns "$nsd"
+ip -n "$nsh" addr add 10.0.4.1/24 dev ul-d
+ip -n "$nsd" addr add 10.0.4.2/24 dev ul
+ip -n "$nsh" link set ul-d up
+ip -n "$nsd" link set ul up
 ip -n "$nsa" link set ul up
 ip -n "$nsb" link set ul up
 ip -n "$nsh" link add vrf-core type vrf table 100
@@ -205,11 +223,14 @@ ip -n "$nsh" link set vrf-core up
 
 # --- keys ---------------------------------------------------------------------
 
-for k in hub a b; do
+# The hub's keys with igctl, the sites' (standard WireGuard) with wg.
+"$igctl" genkey >"$tmp/hub.key"
+"$igctl" pubkey <"$tmp/hub.key" >"$tmp/hub.pub"
+for k in a b d; do
 	wg genkey >"$tmp/$k.key"
 	wg pubkey <"$tmp/$k.key" >"$tmp/$k.pub"
 done
-wg genpsk >"$tmp/a.psk"
+"$igctl" genpsk >"$tmp/a.psk"
 
 # --- InterGuard hub -------------------------------------------------------------
 
@@ -251,6 +272,11 @@ check "check: t-a in no VRF (VRF = off)" grep -q "vrf            (none: VRF = of
 check "check: warns about a key file outside /etc/interguard" grep -q "$tmp/hub.key: warning: key file outside /etc/interguard/" "$tmp/check.err"
 check "hub created t-a and t-b" wait_for eval 'link_exists t-a && link_exists t-b'
 check_not "t-a has no carrier before any peer runs" has_carrier t-a
+check "igctl pubkey = wg pubkey (hub key from igctl genkey)" test "$(wg pubkey <"$tmp/hub.key")" = "$(cat "$tmp/hub.pub")"
+check "igctl pubkey = wg pubkey (site key from wg genkey)" test "$("$igctl" pubkey <"$tmp/a.key")" = "$(cat "$tmp/a.pub")"
+check "igctl pubkey: known key" test "$(echo rjjnSCfLT/Gz6k1y+hfF1uPCh4PP66c/wcEmsYl8/P8= | "$igctl" pubkey)" = \
+	"$(echo rjjnSCfLT/Gz6k1y+hfF1uPCh4PP66c/wcEmsYl8/P8= | wg pubkey)"
+check "igctl genpsk: a key wg accepts" sh -c "wg pubkey <'$tmp/a.psk' >/dev/null"
 check "t-a carrier down logged" grep -qF "INFO: carrier down hub=$hub interface=t-a reason=\"waiting for a handshake\"" "$tmp/hub.log"
 
 # --- standard wireguard-go peers ----------------------------------------------
@@ -305,6 +331,25 @@ assert peers["t-b"]["vrf"] == "vrf-core" and peers["t-b"]["vrf_inherited"] is Tr
 assert peers["t-a"]["has_preshared_key"] is True and peers["t-a"]["last_handshake_seconds_ago"] >= 0, peers["t-a"]
 ' "$tmp/status.json" "$hub"
 check "status --json holds no key material" sh -c "! grep -qF -e '$(cat "$tmp/hub.key")' -e '$(cat "$tmp/a.psk")' '$tmp/status.json'"
+check "igctl show: t-a up, no VRF" sh -c "'$igctl' show $hub | grep -A3 '^  interface: t-a$' | grep -qx '  carrier: up'"
+check "igctl show: t-b inherits vrf-core" sh -c "'$igctl' show $hub | grep -A3 '^  interface: t-b$' | grep -qx '  vrf: vrf-core (inherited)'"
+check "igctl show: no key material" sh -c "! '$igctl' show $hub | grep -qF -e '$(cat "$tmp/hub.key")' -e '$(cat "$tmp/a.psk")'"
+"$igctl" show --json "$hub" >"$tmp/show.json"
+check "igctl show --json is the status --json document" python3 -I -c '
+import json, sys
+def norm(path):
+    d = json.load(open(path))
+    del d["time"]
+    for h in d["hubs"]:
+        for p in h["peers"]:
+            for k in ("last_handshake", "last_handshake_seconds_ago", "rx_bytes", "tx_bytes"):
+                p[k] = type(p[k]).__name__  # changes from one call to the next
+    return d
+a, b = norm(sys.argv[1]), norm(sys.argv[2])
+assert a == b, (a, b)
+' "$tmp/status.json" "$tmp/show.json"
+check_not "igctl show: a hub that is not running" "$igctl" show nohub$suffix
+check "igctl: the error names the socket" sh -c "'$igctl' show nohub$suffix 2>&1 | grep -q 'hub nohub$suffix is not running (no socket /var/run/wireguard/nohub$suffix.sock)'"
 check "logs filter on keys (interface=t-a)" grep -q " interface=t-a " "$tmp/hub.log"
 check "wg show lists both peers" sh -c "wg show '$hub' peers | wc -l | grep -qx 2"
 check "wg showconf still works" sh -c "wg showconf '$hub' | grep -q '^ListenPort = 51820'"
@@ -427,6 +472,41 @@ check "reload: a kept its handshake" test "$(wg show "$hub" latest-handshakes | 
 check "reload: t-a never recreated" test "$(nh cat /sys/class/net/t-a/ifindex)" = "$a_index"
 check "reload: no carrier change on t-a" test "$(carrier_logs t-a)" = "$a_carrier_logs"
 check "reload: a still answers" nh $ping4 192.168.10.2
+
+# igctl peer: site d, not in the config file, added, changed and removed live.
+start_peer "$nsd" wgd "$tmp/d.key" 192.168.50.2/30 10.0.4.1:51820
+d_add() {
+	INTERGUARD_CONFIG_DIR=$tmp/conf "$igctl" peer add "$hub" --public-key "$(cat "$tmp/d.pub")" --interface d --endpoint 10.0.4.2:51820 \
+		--keepalive 1 --address 192.168.50.1/30 --vrf off >"$tmp/igctl.out" 2>"$tmp/igctl.err"
+}
+check "igctl peer add d" d_add
+check "igctl peer add: says it is live only" sh -c 'cat "$1"; grep -qxF "$2" "$1"' _ "$tmp/igctl.err" \
+	"Note: live change only: the next reload or restart of hub $hub undoes it, unless $tmp/conf/$hub.conf is changed too."
+check "igctl peer add: t-d gets carrier" wait_for has_carrier t-d
+check "igctl peer add: hub -> d" nh $ping4 192.168.50.2
+check "igctl peer add: d -> hub" nd $ping4 192.168.50.1
+d_index=$(nh cat /sys/class/net/t-d/ifindex)
+check "igctl peer set: d's address" "$igctl" peer set "$hub" --interface d --replace-addresses --address 192.168.51.1/30
+nd ip addr add 192.168.51.2/30 dev wgd
+check "igctl peer set: hub -> d on the new address" nh $ping4 192.168.51.2
+check_not "igctl peer set: old address removed" sh -c "ip -n $nsh addr show t-d | grep -q 192.168.50.1"
+check "igctl peer set: t-d not recreated, carrier kept" eval 'test "$(nh cat /sys/class/net/t-d/ifindex)" = "$d_index" && has_carrier t-d'
+check_not "igctl peer add: a taken interface name is refused" "$igctl" peer add "$hub" --public-key "$(wg genkey | wg pubkey)" --interface b
+check_not "igctl peer set: a value refused with the config file's rules" sh -c "'$igctl' peer set $hub --interface d --mtu 20 2>'$tmp/igctl.err'"
+check "igctl peer set: the error names the hub and the peer" grep -q "^hub $hub, peer t-d: MTU \"20\": expected a number" "$tmp/igctl.err"
+check "igctl peer remove d (full name)" "$igctl" peer remove "$hub" --interface t-d
+check "igctl peer remove: t-d deleted" wait_for eval '! link_exists t-d'
+check "igctl peer: t-b still works" nh $ping4 -I vrf-core 192.168.20.2
+# Live changes again, then a reload brings the hub back to the file.
+check "igctl peer add d again" d_add
+check "igctl peer set: b's MTU" "$igctl" peer set "$hub" --public-key "$(cat "$tmp/b.pub")" --mtu 1300
+check "t-b has MTU 1300" sh -c "ip -n $nsh link show t-b | grep -q 'mtu 1300'"
+check "igctl reload" sh -c "'$igctl' reload $hub >'$tmp/reload.out'"
+check "igctl reload: d removed, b restored" grep -qx "hub $hub reloaded: 1 removed, 1 changed; 1 peer untouched" "$tmp/reload.out"
+check "igctl reload: t-d deleted" wait_for eval '! link_exists t-d'
+check "igctl reload: t-b back to MTU 1420" sh -c "ip -n $nsh link show t-b | grep -q 'mtu 1420'"
+check "igctl reload: logged as outside the config file" grep -qE "^INFO: reload: peer removed hub=$hub interface=t-d peer=[^ ]+ reason=\"added outside the config file\"$" "$tmp/hub.log"
+check "igctl reload: a untouched" test "$(nh cat /sys/class/net/t-a/ifindex)" = "$a_index"
 
 # Removing a peer deletes its interface only.
 wg set "$hub" peer "$(cat "$tmp/a.pub")" remove

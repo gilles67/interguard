@@ -45,9 +45,9 @@ require_bench() {
 	[[ ${IG_BENCH:-} == 1 ]] || die "run this inside the bench environment: tests/bgp/run.sh, or tests/bgp/env.sh $0"
 }
 
-# build_binaries builds interguard from this tree and upstream wireguard-go
-# from the upstream/master branch into BIN_DIR, unless INTERGUARD and
-# WIREGUARD_GO already point to binaries.
+# build_binaries builds interguard and igctl from this tree and upstream
+# wireguard-go from the upstream/master branch into BIN_DIR, unless
+# INTERGUARD, IGCTL and WIREGUARD_GO already point to binaries.
 build_binaries() {
 	mkdir -p "$BIN_DIR"
 	if [[ -z ${INTERGUARD:-} ]]; then
@@ -57,6 +57,11 @@ build_binaries() {
 		# INTERGUARD_BENCH_BIND_DEVICE is set.
 		(cd "$REPO_DIR" && go build -tags interguard_bench -o "$BIN_DIR/interguard" .)
 		INTERGUARD=$BIN_DIR/interguard
+	fi
+	if [[ -z ${IGCTL:-} ]]; then
+		echo "Building igctl..."
+		(cd "$REPO_DIR" && go build -o "$BIN_DIR/igctl" ./cmd/igctl)
+		IGCTL=$BIN_DIR/igctl
 	fi
 	if [[ -z ${WIREGUARD_GO:-} ]]; then
 		if [[ ! -x $BIN_DIR/wireguard-go ]]; then
@@ -69,7 +74,7 @@ build_binaries() {
 		fi
 		WIREGUARD_GO=$BIN_DIR/wireguard-go
 	fi
-	export INTERGUARD WIREGUARD_GO
+	export INTERGUARD IGCTL WIREGUARD_GO
 }
 
 in_ns() { # in_ns NS COMMAND...
