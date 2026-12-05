@@ -12,11 +12,11 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 
 	"github.com/gilles67/interguard/config"
 	"github.com/gilles67/interguard/device"
 	"github.com/gilles67/interguard/hub"
+	"github.com/gilles67/interguard/hubctl"
 	"github.com/gilles67/interguard/hubstate"
 	"github.com/gilles67/interguard/iglog"
 	"github.com/gilles67/interguard/ipc"
@@ -32,11 +32,9 @@ const (
 	ENV_WG_PROCESS_FOREGROUND = "WG_PROCESS_FOREGROUND"
 
 	// ENV_CONFIG_DIR overrides the directory of hub config files.
-	ENV_CONFIG_DIR     = "INTERGUARD_CONFIG_DIR"
-	defaultConfigDir   = "/etc/interguard"
-	configFileSuffix   = ".conf"
-	maxHubNameLen      = 64
-	hubNameUnsupported = "/ \t\n"
+	ENV_CONFIG_DIR   = "INTERGUARD_CONFIG_DIR"
+	defaultConfigDir = "/etc/interguard"
+	configFileSuffix = ".conf"
 )
 
 func printUsage() {
@@ -55,13 +53,6 @@ func configPath(hubName string) string {
 		dir = defaultConfigDir
 	}
 	return filepath.Join(dir, hubName+configFileSuffix)
-}
-
-func checkHubName(hubName string) error {
-	if hubName == "" || len(hubName) > maxHubNameLen || strings.ContainsAny(hubName, hubNameUnsupported) {
-		return fmt.Errorf("invalid hub name %q: use a short name such as wan1", hubName)
-	}
-	return nil
 }
 
 func main() {
@@ -108,7 +99,7 @@ func main() {
 		hubName = os.Args[1]
 	}
 
-	if err := checkHubName(hubName); err != nil {
+	if err := hubctl.CheckName(hubName); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(ExitSetupFailed)
 	}
@@ -153,7 +144,7 @@ func main() {
 
 	if !foreground {
 		// fail early, with a clear message, if the hub is already running
-		if err := checkHubNotRunning(hubName); err != nil {
+		if err := hubctl.CheckNotRunning(hubName); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(ExitSetupFailed)
 		}
@@ -192,7 +183,7 @@ func main() {
 	}
 
 	// one process per hub: hold its lock until exit
-	lock, err := lockHub(hubName)
+	lock, err := hubctl.Lock(hubName)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(ExitSetupFailed)

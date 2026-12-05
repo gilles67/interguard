@@ -71,7 +71,7 @@ Landed so far:
   each hub's WAN VRF (`vrfident.go`, from the hub process's cgroup).
 - Multi-WAN: one process per hub, run with `ip vrf exec` by
   `contrib/systemd/interguard@.service` (`WAN_VRF` in `/etc/interguard/HUB.env`); a lock per
-  hub (`hublock.go`, `/run/interguard/HUB.lock`); a hub refuses taken interface names
+  hub (`hubctl/lock.go`, `/run/interguard/HUB.lock`); a hub refuses taken interface names
   (`hub/netlink_linux.go`). Example: `examples/multi-wan/`. wireguard-go's sockets keep the
   VRF binding of `ip vrf exec` unchanged (`conn/vrf_linux_integration_test.go`).
 - `conn/bindtodevice_bench.go`, build tag `interguard_bench` only: stands in for `ip vrf exec`
@@ -88,7 +88,7 @@ Landed so far:
   `planReload` (pure: old config, new config, running state from `get=1`) gives ordered
   actions (removals, hub settings, changes, additions), each applied as one `set=1`.
   Endpoints are compared file to file, everything else running state to file, so live
-  UAPI changes are reverted. `interguard reload HUB` signals the PID of the lock file and
+  UAPI changes are reverted. `interguard reload HUB` (`hubctl.Reload`) signals the PID of the lock file and
   waits for `/run/interguard/HUB.reload`; the unit's `ExecReload` runs it.
 
 - `hub/resolver.go`: endpoints given by host name are resolved in the background (one

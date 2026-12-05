@@ -5,7 +5,10 @@
  * Copyright (C) 2026 gilles67.
  */
 
-package main
+// Package hubctl holds what the commands that control running hubs share
+// (interguard, igctl): hub names, the hub lock and PID in /run/interguard,
+// and the reload client.
+package hubctl
 
 import (
 	"errors"
@@ -18,26 +21,29 @@ import (
 )
 
 const (
-	// ENV_RUN_DIR overrides the directory of hub lock files.
-	ENV_RUN_DIR       = "INTERGUARD_RUN_DIR"
+	// EnvRunDir overrides the directory of hub lock and reload files.
+	EnvRunDir         = "INTERGUARD_RUN_DIR"
 	defaultRunDir     = "/run/interguard"
 	lockFileSuffix    = ".lock"
+	maxNameLen        = 64
+	nameUnsupported   = "/ \t\n"
 	errAlreadyRunning = "hub %s is already running"
 )
 
-func runDir() string {
-	if dir := os.Getenv(ENV_RUN_DIR); dir != "" {
+// RunDir is the directory of hub lock and reload files.
+func RunDir() string {
+	if dir := os.Getenv(EnvRunDir); dir != "" {
 		return dir
 	}
 	return defaultRunDir
 }
 
-// lockHub takes the lock of a hub, /run/interguard/HUB.lock, and writes the
+// Lock takes the lock of a hub, /run/interguard/HUB.lock, and writes the
 // process ID in it. The lock is an flock: the kernel releases it when the
 // process exits, even on a crash, so a leftover file never blocks a restart.
 // Keep the returned file open for as long as the hub runs.
-func lockHub(hubName string) (*os.File, error) {
-	dir := runDir()
+func Lock(hubName string) (*os.File, error) {
+	dir := RunDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
@@ -63,12 +69,20 @@ func lockHub(hubName string) (*os.File, error) {
 	return f, nil
 }
 
-// checkHubNotRunning reports an error if the hub is running, without keeping
+// CheckNotRunning reports an error if the hub is running, without keeping
 // the lock. The daemonizing parent uses it to fail early.
-func checkHubNotRunning(hubName string) error {
-	f, err := lockHub(hubName)
+func CheckNotRunning(hubName string) error {
+	f, err := Lock(hubName)
 	if err != nil {
 		return err
 	}
 	return f.Close()
+}
+
+// CheckName checks a hub name, which names its config file and UAPI socket.
+func CheckName(hubName string) error {
+	if hubName == "" || len(hubName) > maxNameLen || strings.ContainsAny(hubName, nameUnsupported) {
+		return fmt.Errorf("invalid hub name %q: use a short name such as wan1", hubName)
+	}
+	return nil
 }
