@@ -5,6 +5,9 @@ both, with BGP choosing the path and failing over when an uplink dies. The files
 example are in [`examples/multi-wan/`](../examples/multi-wan/); the BGP bench runs that exact
 setup (`tests/bgp/run.sh --scenario multiwan`, see [testing.md](testing.md)).
 
+Here the remote sites run standard WireGuard. When every router runs InterGuard, with one
+hub per WAN and tunnels between every pair of routers, see [mesh.md](mesh.md).
+
 ## Principle
 
 ```

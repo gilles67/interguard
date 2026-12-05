@@ -40,6 +40,10 @@ names apart (`w1-paris`, `w2-paris`), and BGP sees one session per site per upli
 [docs/multi-wan.md](docs/multi-wan.md) and [examples/multi-wan](examples/multi-wan/), and run the hubs
 with the systemd template `contrib/systemd/interguard@.service`.
 
+When every router runs InterGuard and has a tunnel to every other one (a mesh, for
+example three sites with two WANs each), see [docs/mesh.md](docs/mesh.md) and
+[examples/mesh](examples/mesh/).
+
 ## Quick start
 
 On Debian or Ubuntu (amd64 or arm64), from the
@@ -95,9 +99,10 @@ and troubleshooting are in [docs/operations.md](docs/operations.md).
 | [docs/operations.md](docs/operations.md) | installing, running, upgrading, troubleshooting |
 | [docs/configuration.md](docs/configuration.md) | every config key, carrier and `DeadTimeout` |
 | [docs/multi-wan.md](docs/multi-wan.md) | one hub per WAN uplink, VRFs, WAN preference in BGP |
+| [docs/mesh.md](docs/mesh.md) | InterGuard on every router of a full mesh: keys, tunnel count, names, traps |
 | [docs/design.md](docs/design.md) | how it works inside, what changed from wireguard-go |
 | [docs/testing.md](docs/testing.md) | tests, the FRR BGP bench, CI |
-| [examples/](examples/) | a commented hub, and a complete two-WAN router with FRR |
+| [examples/](examples/) | a commented hub, a complete two-WAN router with FRR, and a three-router mesh |
 | [CHANGELOG.md](CHANGELOG.md) | what changed in each version |
 
 ## Platform
