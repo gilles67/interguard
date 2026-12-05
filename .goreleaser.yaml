@@ -45,8 +45,10 @@ archives:
       - CHANGELOG.md
       - docs/*.md
       - contrib/systemd/interguard@.service
+      - contrib/systemd/interguard-exporter.service
       - contrib/packaging/hub.conf.example
       - contrib/packaging/hub.env.example
+      - contrib/packaging/exporter.env.example
 
 nfpms:
   - id: packages
@@ -79,6 +81,11 @@ nfpms:
         dst: /usr/lib/systemd/system/interguard@.service
         file_info:
           mode: 0644
+      # Not enabled by the package: systemctl enable --now interguard-exporter
+      - src: contrib/systemd/interguard-exporter.service
+        dst: /usr/lib/systemd/system/interguard-exporter.service
+        file_info:
+          mode: 0644
       - dst: /etc/interguard
         type: dir
         file_info:
@@ -90,6 +97,11 @@ nfpms:
           mode: 0600
       - src: contrib/packaging/hub.env.example
         dst: /etc/interguard/hub.env.example
+        type: config|noreplace
+        file_info:
+          mode: 0644
+      - src: contrib/packaging/exporter.env.example
+        dst: /etc/interguard/exporter.env.example
         type: config|noreplace
         file_info:
           mode: 0644

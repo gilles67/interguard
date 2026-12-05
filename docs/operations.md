@@ -566,7 +566,7 @@ Install the new package as in [Install](#install). An upgrade:
   Running hubs keep the old version until you restart them; the package lists them:
 
   ```
-  interguard: these hubs still run the previous version; restart them when convenient:
+  interguard: these services still run the previous version; restart them when convenient:
     systemctl restart interguard@wan1.service
   ```
 

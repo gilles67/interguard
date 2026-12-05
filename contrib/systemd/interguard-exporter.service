@@ -1,0 +1,61 @@
+# InterGuard Prometheus exporter: igctl exporter serves the metrics of every
+# hub at http://LISTEN/metrics (see docs/operations.md, "Metrics").
+#
+#   /etc/interguard/exporter.env   optional:
+#     LISTEN=127.0.0.1:10064       address and port to serve on (the default)
+#     MGMT_VRF=vrf-mgmt            start with `ip vrf exec vrf-mgmt`, so the
+#                                  exporter is reachable from the management
+#                                  VRF only. Empty: the default VRF.
+#     HUBS="wan1 wan2"             hubs to export, even when stopped. Empty:
+#                                  every hub found.
+#
+# The hubs serve no HTTP themselves: they run in their WAN VRF, where a TCP
+# socket would be reachable from the WAN side only.
+#
+# systemctl enable --now interguard-exporter
+
+[Unit]
+Description=InterGuard Prometheus exporter
+Documentation=https://github.com/gilles67/interguard/blob/main/docs/operations.md#metrics
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/interguard/exporter.env
+
+# ip vrf exec (with MGMT_VRF) needs CAP_NET_ADMIN and CAP_BPF; setpriv then
+# empties the capability bounding set, so igctl itself runs with no
+# capability at all: as root, it only needs to own the hubs' UAPI sockets
+# (/var/run/wireguard/HUB.sock, owned by root). $$ is a literal $ for the
+# shell; HUBS is split into words on purpose.
+ExecStart=/bin/sh -c 'exec $${MGMT_VRF:+ip vrf exec $$MGMT_VRF} setpriv --bounding-set=-all --inh-caps=-all -- /usr/bin/igctl exporter --listen "$${LISTEN:-127.0.0.1:10064}" $$HUBS'
+
+Restart=on-failure
+RestartSec=5
+
+# Capabilities: only for ip vrf exec, dropped before igctl starts (see
+# above). CAP_SETPCAP lets setpriv empty the bounding set.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_BPF CAP_SETPCAP
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+UMask=0077
+# Not set on purpose: ProtectControlGroups and ProtectKernelTunables
+# (ip vrf exec creates a cgroup and attaches a BPF program to it).
+
+[Install]
+WantedBy=multi-user.target

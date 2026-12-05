@@ -85,10 +85,12 @@ install: build
 	install -v -d -m 0700 "$(DESTDIR)$(SYSCONFDIR)/interguard"
 	install -v -m 0600 contrib/packaging/hub.conf.example "$(DESTDIR)$(SYSCONFDIR)/interguard/hub.conf.example"
 	install -v -m 0644 contrib/packaging/hub.env.example "$(DESTDIR)$(SYSCONFDIR)/interguard/hub.env.example"
+	install -v -m 0644 contrib/packaging/exporter.env.example "$(DESTDIR)$(SYSCONFDIR)/interguard/exporter.env.example"
 
 install-systemd:
 	install -v -d "$(DESTDIR)$(SYSTEMDUNITDIR)"
 	install -v -m 0644 contrib/systemd/interguard@.service "$(DESTDIR)$(SYSTEMDUNITDIR)/interguard@.service"
+	install -v -m 0644 contrib/systemd/interguard-exporter.service "$(DESTDIR)$(SYSTEMDUNITDIR)/interguard-exporter.service"
 
 clean:
 	rm -rf interguard dist

@@ -105,6 +105,17 @@ in_ct interguard status test | sed 's/^/           /'
 check "igctl show test" in_sh 'igctl show test | grep -q "interface: w1-paris"'
 in_ct igctl show test | sed 's/^/           /'
 check "journalctl shows the hub's log" in_sh 'journalctl -u interguard@test --no-pager | grep -q "INFO: hub started hub=test "'
+
+# The exporter: not enabled by the install, serves the hub's metrics, and
+# igctl runs with no capability.
+check "the exporter is not enabled by the install" in_sh '! systemctl is-enabled interguard-exporter'
+check "the exporter unit passes systemd-analyze verify" in_ct systemd-analyze verify /usr/lib/systemd/system/interguard-exporter.service
+check "systemctl enable --now interguard-exporter" in_ct systemctl enable --now interguard-exporter
+scrape='exec 3<>/dev/tcp/127.0.0.1/10064 && printf "GET /metrics HTTP/1.0\r\n\r\n" >&3 && cat <&3'
+check "the exporter serves interguard_hub_up 1 for test" in_sh "sleep 1; bash -c '$scrape' | grep -qx 'interguard_hub_up{hub=\"test\"} 1'"
+check "the exporter runs igctl without any capability" in_sh \
+	'grep -qx "CapEff:	0000000000000000" /proc/$(systemctl show -p MainPID --value interguard-exporter)/status'
+check "igctl metrics" in_sh 'igctl metrics test | grep -q "^interguard_peer_carrier_up{hub=\"test\",interface=\"w1-paris\","'
 check "systemctl stop removes the interface" in_sh 'systemctl stop interguard@test && ! ip link show w1-paris'
 
 # Upgrade path: reinstalling the same package must not start anything.
@@ -112,9 +123,9 @@ in_ct systemctl start interguard@test
 check "reinstall keeps the running hub, says to restart it" in_sh \
 	'apt-get install -y -q --reinstall /tmp/interguard.deb 2>&1 | grep -q "systemctl restart interguard@test.service" && systemctl is-active interguard@test'
 
-check "apt remove stops the hubs" in_sh 'apt-get remove -y -q interguard >/dev/null 2>&1 && ! systemctl is-active interguard@test && ! ip link show w1-paris'
+check "apt remove stops the hubs and the exporter" in_sh 'apt-get remove -y -q interguard >/dev/null 2>&1 && ! systemctl is-active interguard@test && ! ip link show w1-paris && ! systemctl is-active interguard-exporter'
 check "apt remove keeps the config" in_sh 'ls /etc/interguard/test.conf /etc/interguard/hub.conf.example'
-check "apt purge removes the enable links" in_sh 'apt-get purge -y -q interguard >/dev/null 2>&1 && ! ls /etc/systemd/system/multi-user.target.wants/interguard@* 2>/dev/null'
+check "apt purge removes the enable links" in_sh 'apt-get purge -y -q interguard >/dev/null 2>&1 && ! ls /etc/systemd/system/multi-user.target.wants/interguard* 2>/dev/null'
 
 echo
 echo "$ok OK, $failed ÉCHEC."
