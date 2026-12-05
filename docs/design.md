@@ -132,7 +132,7 @@ uplink fails.
 4. Carrier handling tied to handshake state. **Done** (`device/peer_carrier.go`,
    `tun/carrier_linux.go`, `DeadTimeout`, `interguard status`).
 5. Netlink: addresses, MTU, overlay VRF. **Done** (`hub/netlink_linux.go`).
-6. `igctl` / config file with `[Hub]`. **Config file done** (`config/`); `igctl` to do.
+6. `igctl` / config file with `[Hub]`. **Done** (`config/`, `cmd/igctl/`).
 7. Linux integration test: namespaces, two hubs in two WAN VRFs, two remote peers,
    FRR running BGP on each interface, failover when one WAN goes down. **Partly done**:
    `tests/hub-netns.sh` (one hub, two wireguard-go peers, ping, VRF, any source accepted

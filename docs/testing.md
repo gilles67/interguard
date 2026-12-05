@@ -7,7 +7,7 @@ InterGuard has several levels of tests, from the cheapest to the most complete.
 | Unit tests | `go test ./...` | Go |
 | Race detector | `go test -race ./...` | Go, gcc |
 | Kernel integration (TUN, netlink, carrier) | `unshare -Urn go test -tags integration ./hub ./tun` | Go, user namespaces |
-| Tunnels in network namespaces (incl. live reload) | `tests/hub-netns.sh` | Go, wg, user namespaces, socat or python3 (UAPI socket); nft optional (anti-spoofing recipe); the host-name endpoint checks run only as a normal user (they need the script's own mount namespace) |
+| Tunnels in network namespaces (incl. live reload and `igctl peer`) | `tests/hub-netns.sh` | Go, wg, user namespaces, socat or python3 (UAPI socket); nft optional (anti-spoofing recipe); the host-name endpoint checks run only as a normal user (they need the script's own mount namespace) |
 | BGP bench with FRR | `tests/bgp/run.sh` | Go, wg, FRR, user namespaces |
 | Lint | `make lint` | Go, staticcheck |
 | Package install | `make package && tests/package/install-deb.sh` | goreleaser, podman or docker |
@@ -19,7 +19,8 @@ host changes. As root, they also work and still stay isolated.
 ## Prerequisites
 
 - **Go**, the version in `go.mod` or newer.
-- **wireguard-tools** (`wg`), used to generate keys and configure the wireguard-go peers.
+- **wireguard-tools** (`wg`), for the standard WireGuard peers the tests simulate (the
+  remote sites): their keys and configuration. The hub side uses `igctl`.
 - **gcc**, only for `go test -race` (cgo).
 - **FRR** 10 or newer, only for the BGP bench: `bgpd`, `bfdd`, `zebra`, `mgmtd` and
   `vtysh`. From the official repository, on Debian 13 (trixie):
@@ -91,9 +92,10 @@ tests/bgp/run.sh --scenario vrf      # one scenario: default, vrf, multiwan or a
 tests/bgp/run.sh --shell             # build the bench and open a shell in it
 ```
 
-The first run builds `interguard` from the working tree and wireguard-go from
-`upstream/master` into `$TMPDIR/interguard-bgp-bin` (`/tmp` by default). Set `INTERGUARD`
-and `WIREGUARD_GO` to use other binaries.
+The first run builds `interguard` and `igctl` from the working tree and wireguard-go from
+`upstream/master` into `$TMPDIR/interguard-bgp-bin` (`/tmp` by default). Set `INTERGUARD`,
+`IGCTL` and `WIREGUARD_GO` to use other binaries. The hubs' keys come from `igctl`, the
+sites' from `wg`.
 
 `--shell` is the way to explore by hand. Inside, for example:
 
@@ -101,6 +103,7 @@ and `WIREGUARD_GO` to use other binaries.
 ip netns exec hub vtysh -N hub                       # FRR CLI of the hub
 ip netns exec site1 vtysh -N site1 -c 'show bgp summary'
 $INTERGUARD status hub                               # InterGuard per-peer state
+$IGCTL show hub                                      # the same, in detail
 ip -n hub link show ig-site1                         # NO-CARRIER or LOWER_UP
 ip netns exec site1 ping -I 192.168.1.1 192.168.2.1
 kill $(cat /run/igbench/site1-wireguard-go.pid)      # cut site1

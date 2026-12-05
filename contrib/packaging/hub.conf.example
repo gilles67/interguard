@@ -4,7 +4,7 @@
 # usually the WAN uplink, e.g. wan1). To start from this example:
 #
 #     cd /etc/interguard
-#     (umask 077; wg genkey > wan1.key; cp hub.conf.example wan1.conf)
+#     (umask 077; igctl genkey > wan1.key; cp hub.conf.example wan1.conf)
 #     # replace the <...> placeholders (the sites' public keys)
 #     interguard check /etc/interguard/wan1.conf
 #     systemctl enable --now interguard@wan1
@@ -15,8 +15,8 @@
 [Hub]
 # File holding the private key shared by every peer of this hub, relative to
 # this file's directory. Generate it, readable by root only, with
-#     (umask 077; wg genkey > wan1.key); wg pubkey < wan1.key > wan1.pub
-# (wg is in the wireguard-tools package) and give wan1.pub to the sites.
+#     (umask 077; igctl genkey > wan1.key); igctl pubkey < wan1.key > wan1.pub
+# and give wan1.pub to the sites.
 # PrivateKey = <base64 key> also works, but keeps the secret in this file.
 PrivateKeyFile = wan1.key
 
@@ -36,11 +36,11 @@ Prefix = w1-
 
 # One [Peer] section per remote site. Each one gets its own interface.
 [Peer]
-# Public key of the remote site (its `wg pubkey`).
+# Public key of the remote site (`wg pubkey` there, or `igctl pubkey`).
 PublicKey = <public key of the paris site>
 
 # Optional preshared key, in a file as for the private key:
-#     (umask 077; wg genpsk > paris.psk)
+#     (umask 077; igctl genpsk > paris.psk)
 #PresharedKeyFile = paris.psk
 
 # Optional: where to reach the site. Without it, the hub waits for the site

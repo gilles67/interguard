@@ -125,7 +125,7 @@ makes `ip vrf exec` fail.
 `/etc/interguard/wan1.conf` and `wan2.conf` (see the example files): same `ListenPort`,
 different `Prefix`, a different private key (`PrivateKeyFile = wan1.key`, `wan2.key`),
 `OverlayVRF = vrf-core`, and one `[Peer]` per site with that site's interface for this
-WAN. Generate the keys with `(umask 077; wg genkey > /etc/interguard/wan1.key)`, and the
+WAN. Generate the keys with `(umask 077; igctl genkey > /etc/interguard/wan1.key)`, and the
 same for `wan2.key`.
 
 Tell each hub its WAN VRF, in `/etc/interguard/<hub>.env`:
@@ -176,7 +176,7 @@ Day to day:
 systemctl status interguard@wan1
 journalctl -u interguard@wan1 -f      # carrier changes are INFO lines (-g 'interface=w1-paris' for one)
 interguard status                     # every hub, its WAN VRF and its peers
-wg show wan1                          # keys, endpoints, handshakes
+igctl show wan1                       # keys, endpoints, handshakes, carrier, VRFs
 ```
 
 ### Safeguards between hubs
@@ -189,7 +189,8 @@ wg show wan1                          # keys, endpoints, handshakes
   `Interface` names already exists, before creating anything:
   `interface w1-paris (tun) already exists: another hub may use the same Prefix, or it is left
   over (ip link del w1-paris)`. Use a different `Prefix` per hub.
-- The UAPI socket of each hub is `/var/run/wireguard/<hub>.sock`, where `wg` looks for it.
+- The UAPI socket of each hub is `/var/run/wireguard/<hub>.sock`, where `igctl` (and `wg`)
+  look for it.
 
 ## 4. Route in vrf-core
 

@@ -90,9 +90,10 @@ Two VRFs are involved, and they must differ:
 
 `interguard HUB-NAME` reads `/etc/interguard/HUB-NAME.conf` (set `INTERGUARD_CONFIG_DIR`
 to use another directory), creates one interface per peer, sets its MTU, VRF and addresses,
-and brings it up. The UAPI socket is named `HUB-NAME`, so `wg show wan1` lists the hub's
-peers, endpoints and handshakes. Stopping the daemon (SIGTERM) deletes its interfaces; so
-does removing a peer with `wg set wan1 peer KEY remove`. Use `-f` to stay in the foreground.
+and brings it up. The UAPI socket is named `HUB-NAME`, so `igctl show wan1` lists the hub's
+peers, interfaces, endpoints and handshakes (`wg show wan1` works too). Stopping the daemon
+(SIGTERM) deletes its interfaces; so does removing a peer live with
+`igctl peer remove wan1 --interface paris`. Use `-f` to stay in the foreground.
 
 SIGHUP makes the daemon read its file again and apply only the differences, live:
 `interguard reload HUB-NAME` sends it and waits for the result, which the daemon also
@@ -127,7 +128,7 @@ Exactly one per file.
 
 | Key | Meaning |
 | --- | --- |
-| `PrivateKey` | Private key shared by all peers of this hub (`wg genkey`). Exactly one of `PrivateKey` and `PrivateKeyFile` is required. |
+| `PrivateKey` | Private key shared by all peers of this hub (`igctl genkey`). Exactly one of `PrivateKey` and `PrivateKeyFile` is required. |
 | `PrivateKeyFile` | Path of a file holding the private key, instead of `PrivateKey`: see [Key files](#key-files). |
 | `ListenPort` | UDP listening port shared by all peers of this hub, 0 to 65535. Default: random. |
 | `Prefix` | Optional prefix prepended to every peer interface name (e.g. `w1-`). Default: empty. |
@@ -141,7 +142,7 @@ At least one per file.
 | Key | Meaning |
 | --- | --- |
 | `PublicKey` | Required. Remote public key. Must be unique within a hub, and differ from the hub's own key. |
-| `PresharedKey` | Optional, as in WireGuard (`wg genpsk`). |
+| `PresharedKey` | Optional, as in WireGuard (`igctl genpsk`). |
 | `PresharedKeyFile` | Path of a file holding the preshared key, instead of `PresharedKey`: see [Key files](#key-files). |
 | `Endpoint` | Optional remote `host:port` (`[addr]:port` for IPv6). Roaming works as in WireGuard. A host name is resolved by the hub, in the background: one that does not resolve never stops the hub (see below). |
 | `PersistentKeepalive` | Optional, in seconds, or `off` (default). Recommended for fast carrier detection, see below. |
@@ -216,10 +217,10 @@ shown or shared without them:
 
 ```sh
 cd /etc/interguard
-(umask 077; wg genkey > wan1.key)
+(umask 077; igctl genkey > wan1.key)
 ```
 
-- The file holds the base64 key, as written by `wg genkey` or `wg genpsk`. Spaces around
+- The file holds the base64 key, as written by `igctl genkey` or `igctl genpsk` (or `wg`). Spaces around
   it and the trailing newline are ignored; anything else is an error naming the file.
 - A relative path is relative to the config file's directory: `PrivateKeyFile = wan1.key`
   in `/etc/interguard/wan1.conf` reads `/etc/interguard/wan1.key`.
@@ -288,7 +289,7 @@ exit status.
 
 Rules besides those in the tables above:
 
-- Keys are base64 encodings of 32 bytes, as printed by `wg genkey` / `wg pubkey`.
+- Keys are base64 encodings of 32 bytes, as printed by `igctl genkey` / `igctl pubkey` (or `wg`).
 - The full interface name (`Prefix` + `Interface`) must fit the Linux limit of 15
   characters and be unique within the hub. `Prefix`, `Interface` and `VRF` may not contain
   `/`, `:`, spaces or control characters, and `.` / `..` are reserved (Linux rules).
@@ -357,7 +358,14 @@ In the code, these keys go to an interface manager that the hub sets on its devi
 (`device.SetInterfaceManager`); a device without one, as in plain wireguard-go, answers
 `errno=-22` to all of them but `dead_timeout`.
 
-Example: move `w1-paris` out of the overlay VRF and give it a new address, live:
+Example: move `w1-paris` out of the overlay VRF and give it a new address, live. With
+`igctl`, which checks the values with the config file's rules first:
+
+```sh
+igctl peer set wan1 --interface paris --vrf off --replace-addresses --address 10.255.9.0/31
+```
+
+The same transaction by hand:
 
 ```sh
 printf 'set=1\npublic_key=%s\nvrf=off\nreplace_addresses=true\naddress=10.255.9.0/31\n\n' \
@@ -365,8 +373,8 @@ printf 'set=1\npublic_key=%s\nvrf=off\nreplace_addresses=true\naddress=10.255.9.
   | socat - UNIX-CONNECT:/run/wireguard/wan1.sock
 ```
 
-`igctl` (planned for 0.2.0) will do this without hex keys. Live changes are not written to
-the config file: a restart or a reload goes back to the file.
+Live changes are not written to the config file: a restart or a reload goes back to the
+file (see `docs/operations.md`, "Changing a peer live").
 
 ### `get=1`
 

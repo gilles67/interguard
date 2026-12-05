@@ -129,7 +129,7 @@ func buildHub(s section, dir string, e *Error) Hub {
 			h.PrivateKey, h.PrivateKeyFile = k, file
 		}
 	} else if line == 0 {
-		e.add(s.line, "[Hub] has no PrivateKey or PrivateKeyFile (generate a key with `wg genkey`)")
+		e.add(s.line, "[Hub] has no PrivateKey or PrivateKeyFile (generate a key with `igctl genkey`)")
 	}
 
 	if en, ok := one(keys, "ListenPort"); ok {
@@ -207,8 +207,8 @@ func secretKey(keys map[string][]entry, key, dir string, e *Error) (k SecretKey,
 // maxKeyFileSize bounds what readKeyFile reads: a key file holds one line.
 const maxKeyFileSize = 1024
 
-// readKeyFile reads a base64 key from a file written by `wg genkey` or
-// `wg genpsk`: surrounding spaces and the trailing newline are ignored.
+// readKeyFile reads a base64 key from a file written by `igctl genkey` or
+// `igctl genpsk` (or wg): surrounding spaces and the trailing newline are ignored.
 // Errors never contain the file's content.
 func readKeyFile(path string) (SecretKey, error) {
 	var k SecretKey
@@ -222,14 +222,14 @@ func readKeyFile(path string) (SecretKey, error) {
 		return k, fmt.Errorf("cannot read it: %w", unwrapPath(err))
 	}
 	if len(b) > maxKeyFileSize {
-		return k, errors.New("too large for a key file: it should hold one base64 key, as written by `wg genkey`")
+		return k, errors.New("too large for a key file: it should hold one base64 key, as written by `igctl genkey`")
 	}
 	text := strings.TrimSpace(string(b))
 	if text == "" {
-		return k, errors.New("the file is empty: it should hold one base64 key, as written by `wg genkey`")
+		return k, errors.New("the file is empty: it should hold one base64 key, as written by `igctl genkey`")
 	}
 	if k, err = ParseSecretKey(text); err != nil {
-		return k, errors.New("the file does not hold a valid key: expected only 44 characters of base64 encoding 32 bytes, as written by `wg genkey`")
+		return k, errors.New("the file does not hold a valid key: expected only 44 characters of base64 encoding 32 bytes, as written by `igctl genkey`")
 	}
 	return k, nil
 }

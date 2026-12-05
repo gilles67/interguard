@@ -11,7 +11,8 @@ dynamic routing.
 > Status: first release, 0.1.0. A hub with one interface per peer runs under systemd, with
 > carrier following the tunnel state, one hub per WAN uplink, and is tested against
 > standard WireGuard peers with FRR (BGP, BFD). Interfaces are set up from the config file
-> only: `igctl` and live changes are not there yet. See the [CHANGELOG](CHANGELOG.md).
+> only. `igctl` (used below for keys) and live changes come with the next version, 0.2.0;
+> with 0.1.0, use `wg genkey` / `wg pubkey`. See the [CHANGELOG](CHANGELOG.md).
 
 ## Why
 
@@ -53,8 +54,8 @@ Create the hub's key, readable by root only, and give its public key to the site
 
 ```sh
 cd /etc/interguard
-(umask 077; wg genkey > wan1.key)
-wg pubkey < wan1.key
+(umask 077; igctl genkey > wan1.key)
+igctl pubkey < wan1.key
 ```
 
 Write `/etc/interguard/wan1.conf`, a hub with one remote site:
@@ -79,6 +80,7 @@ Check it, start it, watch it:
 interguard check /etc/interguard/wan1.conf
 systemctl enable --now interguard@wan1
 interguard status wan1
+igctl show wan1             # details per peer: carrier, VRF, addresses, handshakes
 journalctl -u interguard@wan1 -f
 ```
 

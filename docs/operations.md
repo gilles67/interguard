@@ -24,9 +24,9 @@ sha256sum --ignore-missing -c "interguard_${VERSION}_SHA256SUMS"   # must print 
 apt install "./interguard_${VERSION}_${ARCH}.deb"
 ```
 
-`apt` (rather than `dpkg -i`) also installs the only dependency, `iproute2`. The keys are
-generated with `wg`, from `wireguard-tools`: `apt install wireguard-tools`. It installs the
-tools only, not the kernel module.
+`apt` (rather than `dpkg -i`) also installs the only dependency, `iproute2`. The package
+has two programs: `interguard`, the daemon, and `igctl`, which generates keys and shows and
+changes running hubs. `wireguard-tools` is not needed.
 
 ### Fedora, RHEL: .rpm package
 
@@ -38,7 +38,8 @@ dnf install ./interguard-0.1.0-1.x86_64.rpm     # or .aarch64.rpm
 
 | Path | What |
 | --- | --- |
-| `/usr/bin/interguard` | the program: daemon, `check`, `status`, `version` |
+| `/usr/bin/interguard` | the daemon, and `check`, `status`, `reload`, `version` |
+| `/usr/bin/igctl` | keys, state and live changes of running hubs (see [igctl](#igctl)) |
 | `/usr/lib/systemd/system/interguard@.service` | the systemd template, one instance per hub (on Debian, `/lib/systemd/system` is the same directory) |
 | `/etc/interguard/` | configuration, mode 700 (it holds private keys) |
 | `/etc/interguard/hub.conf.example`, `hub.env.example` | commented examples to copy |
@@ -53,7 +54,7 @@ examples:
 
 ```sh
 tar xzf interguard_0.1.0_linux_amd64.tar.gz
-install -m 755 interguard /usr/bin/interguard
+install -m 755 interguard igctl /usr/bin/
 install -m 644 contrib/systemd/interguard@.service /etc/systemd/system/
 install -d -m 700 /etc/interguard
 systemctl daemon-reload
@@ -65,6 +66,7 @@ Check the installation:
 
 ```sh
 interguard version
+igctl version
 systemctl cat interguard@
 ```
 
@@ -79,8 +81,8 @@ interface per remote site. Name it after the WAN uplink it uses: `wan1`. Its con
 
    ```sh
    cd /etc/interguard
-   (umask 077; wg genkey > wan1.key)
-   wg pubkey < wan1.key > wan1.pub
+   (umask 077; igctl genkey > wan1.key)
+   igctl pubkey < wan1.key > wan1.pub
    cat wan1.pub
    ```
 
@@ -213,7 +215,11 @@ If applying fails halfway (the kernel refuses an address, for example), the relo
 and the journal lists each step as applied, failed or not applied. Fix the file and reload
 again: the next reload compares with what runs, so it only does what is still missing.
 
-The file always wins. A setting changed live through UAPI (or later `igctl`) and not in the
+To change one peer without editing the file first, for a test or an emergency, use
+[`igctl peer`](#changing-a-peer-live); the next reload undoes it unless the file is changed
+too.
+
+The file always wins. A setting changed live through UAPI (`igctl peer`, `wg set`) and not in the
 file is brought back to the file at the next reload, and the journal says so
 (`restored=MTU reason="changed outside the config file"`). One exception: an `Endpoint` is only
 changed when its line changed in the file, since a peer that roams has a new endpoint
@@ -307,7 +313,7 @@ hub wan1 (WAN VRF vrf-wan1): public key 9CjE...Zkc=, port 51820
 Other views of the same hub:
 
 ```sh
-wg show wan1                 # keys, endpoints, handshakes, transfer (wireguard-tools)
+igctl show wan1              # keys, endpoints, handshakes, transfer, carrier, VRF, addresses
 ip -br link show | grep w1-  # LOWER_UP: carrier; NO-CARRIER: tunnel down
 ```
 
@@ -370,6 +376,123 @@ is ever removed or changes meaning.
 - No key material: only public keys, and `has_preshared_key`.
 - Hubs that cannot be read are reported on stderr and left out; the exit status is then
   1, as without `--json`. With no hub running, `hubs` is empty.
+
+## igctl
+
+`igctl` comes with `interguard` and replaces `wg` (wireguard-tools) on a hub. It talks to
+the hubs through their UAPI sockets (`/var/run/wireguard/HUB.sock`), as root.
+
+| Command | What |
+| --- | --- |
+| `igctl genkey` | a new private key, as `wg genkey` |
+| `igctl pubkey` | the public key of the private key on stdin, as `wg pubkey` |
+| `igctl genpsk` | a new preshared key, as `wg genpsk` |
+| `igctl show [--json] [HUB...]` | the running hubs, all by default |
+| `igctl peer add\|set\|remove HUB ...` | change one peer live |
+| `igctl reload HUB` | the same as `interguard reload HUB` |
+| `igctl version`, `igctl help [COMMAND]`, `igctl COMMAND --help` | |
+
+Exit status: 0 success, 1 error (a hub not running, a value refused), 2 wrong usage
+(unknown option, missing argument).
+
+### Keys
+
+```sh
+cd /etc/interguard
+(umask 077; igctl genkey > wan1.key)          # private key, readable by root only
+igctl pubkey < wan1.key > wan1.pub            # its public key, for the sites
+(umask 077; igctl genpsk > wan1-paris.psk)    # a preshared key, for PresharedKeyFile
+```
+
+Keys are base64, one per line, compatible with `wg`: a key made with either works with the
+other. Like `wg`, `genkey` and `genpsk` warn when the file they write to can be read by
+others. `pubkey` fails without printing its input when it is not a key.
+
+### Show
+
+```
+$ igctl show wan1
+hub: wan1
+  public key: nBqa9pQZoo82OOXB8+0ZayeIEdcrgbJ1StyINQrVNT8=
+  private key: (hidden)
+  listening port: 51820
+  prefix: w1-
+  overlay vrf: vrf-core
+  wan vrf: vrf-wan1
+  pid: 4242
+
+peer: vpLXa2CL958R9k+OOEylQxrDAE0mEfTdeDFsfHxWAyU=
+  interface: w1-lyon
+  carrier: down (nothing received for 1m20s)
+  vrf: vrf-partner
+  mtu: 1420
+  addresses: 10.255.1.2/31, fe80::1/64
+  endpoint: 198.51.100.20:51820
+  persistent keepalive: every 25 seconds
+  dead timeout: 1 minute, 20 seconds
+
+peer: q/fHJtlDQ446VMIOXW1kulWKkJ3Q4ulH05MhdL1Bgvs=
+  interface: w1-paris
+  carrier: up
+  vrf: vrf-core (inherited)
+  mtu: 1380
+  addresses: 10.255.1.0/31
+  preshared key: (hidden)
+  endpoint: 203.0.113.10:51820
+  latest handshake: 12 seconds ago
+  transfer: 1.20 MiB received, 3.50 KiB sent
+  persistent keepalive: every 25 seconds
+  dead timeout: 1 minute, 20 seconds
+```
+
+The layout is that of `wg show`, with per peer its interface, carrier (and why it is down),
+VRF (`(inherited)` when it follows `OverlayVRF`), MTU and addresses. Lines without a value
+are left out, as with `wg` (`latest handshake` before the first one, `transfer` before any
+traffic). `igctl show --json` prints exactly the `interguard status --json` document (see
+[JSON](#json)). Private and preshared keys are never shown.
+
+### Changing a peer live
+
+```sh
+igctl peer add wan1 --public-key 0hiBD+5/... --interface nice \
+    --endpoint 198.51.100.30:51820 --keepalive 25 --address 10.255.1.4/31
+igctl peer set wan1 --interface nice --mtu 1380
+igctl peer set wan1 --interface nice --replace-addresses --address 10.255.1.6/31
+igctl peer remove wan1 --interface nice
+```
+
+| Option | `[Peer]` key | Notes |
+| --- | --- | --- |
+| `--public-key KEY` | `PublicKey` | `set` and `remove`: this or `--interface` names the peer |
+| `--interface NAME` | `Interface` | the name after the hub's `Prefix` (`nice` for `w1-nice`); `set` and `remove` also take the full name |
+| `--endpoint HOST:PORT` | `Endpoint` | a host name is resolved once, by `igctl`, in the VRF `igctl` runs in (use `ip vrf exec vrf-wan1 igctl ...` for the hub's WAN VRF), and not again |
+| `--keepalive N\|off` | `PersistentKeepalive` | with `set` and without `--dead-timeout`, the dead timeout goes back to its default for N |
+| `--dead-timeout N\|off` | `DeadTimeout` | |
+| `--address CIDR` | `Address` | repeat for several; `set` adds to the current addresses |
+| `--replace-addresses` | | `set` only: the `--address` options replace all addresses (none: remove them all) |
+| `--mtu N` | `MTU` | |
+| `--vrf NAME\|off` | `VRF` | without it, `add` uses the hub's `OverlayVRF` |
+| `--preshared-key-file PATH` | `PresharedKeyFile` | a file written by `igctl genpsk`, relative to the current directory |
+
+- The values are checked with the rules of the config file, with the same messages. `set`
+  checks the peer as it will be: its running settings with the options on top.
+- Each command is one UAPI transaction. `set` sends only what changes: the peer keeps its
+  interface, session and carrier, as with a reload. `remove` deletes the interface.
+- `add` refuses a public key or an interface name the hub already has.
+- **The change is live only.** The next reload or restart brings the hub back to its
+  config file, so `igctl` prints:
+
+  ```
+  Note: live change only: the next reload or restart of hub wan1 undoes it, unless /etc/interguard/wan1.conf is changed too.
+  ```
+
+  Make the same change in the file to keep it. The reload journal lists what it undid
+  (`reason="added outside the config file"`, `restored=MTU`).
+- If the hub refuses the change (a VRF that does not exist, an address the kernel
+  refuses), `igctl` fails with the hub's errno and the hub's journal says why.
+
+`wg set`, `wg show` and `wg showconf` still work on a hub for keys, endpoints and
+handshakes, but they know nothing of interfaces, carrier or VRFs.
 
 ## Anti-spoofing
 
@@ -493,13 +616,13 @@ The two sides have not agreed on a session yet. In order:
 
 1. **Keys.** The site's peer key must be the hub's public key (`cat /etc/interguard/wan1.pub`,
    or the first line of `interguard status wan1`). The hub's `PublicKey` must be the site's
-   public key (`wg show` on the site). A key copied with a missing character is the most
+   public key (`wg show` on a site running standard WireGuard). A key copied with a missing character is the most
    common cause.
 2. **Who knows whom.** At least one side needs an `Endpoint` that the other can be reached
    at. A site behind NAT must have the hub as its `Endpoint`, with `PersistentKeepalive`.
    With a host name as `Endpoint`, check that it resolved: the journal says
-   `endpoint ... resolved to ...`, or `warning: endpoint ... does not resolve`, and
-   `wg show wan1 endpoints` shows `(none)` for that peer until it does. If the journal also
+   `INFO: endpoint resolved ... to=...`, or `WARNING: endpoint does not resolve, ...`, and
+   `igctl show wan1` shows no `endpoint:` line for that peer until it does. If the journal also
    says `DNS servers in /etc/resolv.conf unreachable from VRF vrf-wan1`, the hub, which
    runs in its WAN VRF, cannot reach the DNS servers (systemd-resolved's `127.0.0.53` is
    the usual case): use a resolver reachable from each WAN VRF, or addresses as endpoints

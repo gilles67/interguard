@@ -185,11 +185,12 @@ What InterGuard changes:
 ## Commands
 
 ```sh
-make                 # build ./interguard (static, version from git describe)
+make                 # build ./interguard and ./igctl (static, version from git describe)
 go test ./...        # unit tests
 make lint            # gofmt, go vet, staticcheck
 make package         # .deb/.rpm/tarballs in dist/ (goreleaser snapshot)
 ./interguard check examples/wan1.conf
+./igctl show                                   # running hubs (root)
 ```
 
 Tests that need root (real interfaces). As a normal user they run in a user namespace, so

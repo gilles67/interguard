@@ -111,7 +111,7 @@ func decodeKey(s string) ([KeyLen]byte, error) {
 	var k [KeyLen]byte
 	b, err := base64.StdEncoding.DecodeString(s)
 	if err != nil || len(b) != KeyLen {
-		return k, errors.New("not a valid key: expected 44 characters of base64 encoding 32 bytes, as printed by `wg genkey`")
+		return k, errors.New("not a valid key: expected 44 characters of base64 encoding 32 bytes, as printed by `igctl genkey`")
 	}
 	copy(k[:], b)
 	return k, nil
