@@ -7,6 +7,22 @@ All notable changes to InterGuard are listed here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- **A flood of handshake initiations from spoofed addresses of a hub's WAN subnet could
+  stall all of its tunnels.** Found by the new flood test. Under load, the hub answers each
+  initiation with a cookie reply; replies to addresses that nobody uses on the WAN subnet
+  wait for an ARP answer in the kernel, and those waiting packets fill the send buffer of
+  the hub's UDP socket, so that nothing else is sent: in the bench, both BGP sessions of
+  the flooded hub dropped 5 times in 15 s. It needs an attacker who knows the hub's public
+  key (it is not secret) and can send packets with spoofed source addresses of the WAN
+  subnet at about 20,000 per second; point-to-point WANs (PPPoE) and spoofed addresses
+  outside the subnet are not affected. It is not specific to InterGuard: wireguard-go
+  behaves the same. **Fix: set a short neighbour queue on the WAN interfaces**
+  (`unres_qlen_bytes = 4096`, `docs/operations.md`, "Spoofed floods and the neighbour
+  queue"), or use one of the nftables recipes of the same section. The mesh example's
+  sysctl file sets it.
+
 ### Added
 
 - **The hub restores its interfaces after outside changes** (netlink events): an
@@ -39,6 +55,16 @@ All notable changes to InterGuard are listed here. The format follows
   (`ROUTER/wan1-unnumbered.conf`, `wan2-unnumbered.conf`, `frr-unnumbered.conf`, made by
   `gen.sh`). The `multiwan` scenario also runs the exporter the way its unit does with
   `MGMT_VRF`, and checks it serves both hubs in the management VRF only.
+- `docs/operations.md`, "Protecting the UDP port": nftables recipes for an allowlist of the
+  sites' addresses and a per-source rate limit on handshake initiations only (data passes
+  freely), written for hubs in a WAN VRF (match the WAN interface in `prerouting`: there a
+  packet for a VRF socket is seen twice, with the WAN interface and with the VRF device),
+  the neighbour queue setting, why there is no fail2ban or CrowdSec profile, and what to
+  alert on. Both recipes are tested as written.
+- BGP bench: `flood` scenario. A test-only flood program (`tests/flood`) sends handshake
+  initiations with an invalid or a valid `mac1` (answering cookie replies like a real
+  attacker), or from spoofed sources; established tunnels keep their carrier, BGP and BFD
+  sessions, and the hub's counters move as expected.
 - Root tests in GitHub Actions on every push to `main`, on pull requests that touch the
   code, and every night: integration tests, `tests/hub-netns.sh`, the BGP bench (one job
   per scenario), the package install test; logs kept as artifacts when one fails.

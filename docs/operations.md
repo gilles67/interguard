@@ -833,6 +833,177 @@ Leave `rp_filter` at `0` or `2` on the peer interfaces and filter with nftables.
 uses the higher of `net.ipv4.conf.all.rp_filter` and the per-interface value, so check
 both (`sysctl -a 2>/dev/null | grep '\.rp_filter'`).
 
+## Protecting the UDP port
+
+A hub's UDP port is open to the Internet, as any WireGuard port. What reaches it costs
+little:
+
+- A packet that is not WireGuard, or a handshake message without a valid `mac1` (made
+  without the hub's public key), is dropped after one hash, silently, and counted
+  (`interguard_hub_invalid_mac1_packets_total`).
+- A handshake initiation with a valid `mac1` (whoever knows the hub's public key, which is
+  not secret, can make one) costs one Curve25519 operation before it fails. When they come
+  faster than the hub can process them, the hub goes **under load**: it answers each
+  initiation with a cookie and only processes those that come back with it (proving their
+  source address), at most 20 per second per source address
+  (`interguard_hub_under_load`, `..._cookie_replies_sent_total`,
+  `..._rate_limited_handshakes_total`).
+- Data packets of established sessions are checked against their session keys and never
+  wait behind handshakes: established tunnels, their carrier and the BGP sessions over them
+  stay up.
+
+The BGP bench checks this (`tests/bgp/run.sh --scenario flood`): floods of 200,000 invalid
+and 20,000 valid initiations per second, from 62 addresses, against a hub limited to 2
+CPUs, for 60 s each, do not move any carrier or BGP/BFD session of its sites. One case
+needs a setting: [spoofed floods on the WAN subnet](#spoofed-floods-and-the-neighbour-queue).
+
+The nftables recipes below drop such floods in the kernel, before the hub sees them. They
+are written for a hub in a WAN VRF (`ip vrf exec`, as `interguard@.service` does with
+`WAN_VRF`), whose WAN interface is `eth-w1` in `vrf-wan1`; adapt the interface names and
+the port. **Match the WAN interface (`iifname "eth-w1"`) in the `prerouting` hook.** A
+packet for a socket in a VRF goes through `prerouting` twice, once with the WAN interface
+and once with the VRF device (`vrf-wan1`), then through `input` with the VRF device only:
+a rule in `prerouting` without `iifname` would count every packet twice (and halve a rate
+limit). Matching the WAN interface in `prerouting` (priority `raw`, before connection
+tracking) sees each packet once, as early as possible.
+
+### 1. Allowlist of the sites' addresses
+
+When every site that this hub talks to has a fixed public address, accept only those on
+the hub's port: everything else is dropped by the kernel.
+
+```
+# /etc/nftables.d/interguard-allowlist.nft (include it from /etc/nftables.conf)
+table inet interguard_allowlist {
+	set wan1_sites_v4 {
+		type ipv4_addr
+		flags interval
+		elements = { 203.0.113.10, 198.51.100.20 }
+	}
+	set wan1_sites_v6 {
+		type ipv6_addr
+		flags interval
+		elements = { 2001:db8:10::/48 }
+	}
+	chain prerouting {
+		type filter hook prerouting priority raw; policy accept;
+		iifname "eth-w1" udp dport 51820 ip saddr != @wan1_sites_v4 counter drop
+		iifname "eth-w1" udp dport 51820 ip6 saddr != @wan1_sites_v6 counter drop
+	}
+}
+```
+
+- Sites behind NAT or with dynamic addresses cannot be listed: use recipe 2 instead, or put
+  only the fixed ones in a separate hub.
+- A site whose address changes is cut until its new address is added: `nft add element
+  inet interguard_allowlist wan1_sites_v4 '{ 192.0.2.77 }'`.
+- One table per hub (WAN): the other WAN's hub has its own interface, port and sites.
+
+### 2. Rate limit on handshake initiations
+
+Without fixed addresses, limit how many handshake initiations each source address may send.
+A WireGuard message starts with its type as a 4-byte little-endian number: the first byte
+of the UDP payload (`@th,64,8`, the 8 bits after the 64 bits of the UDP header) is 1 for an
+initiation and 4 for data. The rule matches the whole type, `@th,64,32 0x01000000` (bytes
+`01 00 00 00`), so that data packets pass freely and established tunnels are never slowed.
+
+```
+# /etc/nftables.d/interguard-handshake-limit.nft (include it from /etc/nftables.conf)
+table inet interguard_handshake_limit {
+	set wan1_initiations_v4 {
+		type ipv4_addr
+		flags dynamic
+		timeout 1m
+		size 65536
+	}
+	set wan1_initiations_v6 {
+		type ipv6_addr
+		flags dynamic
+		timeout 1m
+		size 65536
+	}
+	chain prerouting {
+		type filter hook prerouting priority raw; policy accept;
+		iifname "eth-w1" udp dport 51820 @th,64,32 0x01000000 add @wan1_initiations_v4 { ip saddr limit rate over 5/second burst 10 packets } counter drop
+		iifname "eth-w1" udp dport 51820 @th,64,32 0x01000000 add @wan1_initiations_v6 { ip6 saddr limit rate over 5/second burst 10 packets } counter drop
+	}
+}
+```
+
+- A site sends an initiation every 2 minutes (new session keys), and every 5 seconds while
+  it gets no answer: 5 per second, with a burst of 10, leaves room for several sites behind
+  one NAT address.
+- `nft list chain inet interguard_handshake_limit prerouting` shows what was dropped;
+  `nft list set inet interguard_handshake_limit wan1_initiations_v4` the sources seen in the
+  last minute.
+- The limit is per source address. A flood with spoofed sources spreads over many
+  addresses, each under the limit: the hub's own defense (cookies, which a spoofed source
+  never receives) handles that case. A flood spoofing one site's address can use up that
+  site's allowance, so that its new handshakes are dropped while it lasts; its established
+  session keeps working until the keys must be renewed (2 to 3 minutes). Recipe 1 has the
+  same weakness. Spoofing needs a network that lets forged source addresses out, which
+  most ISPs filter.
+
+Both recipes are tested by the `flood` scenario of the BGP bench, as written here: with the
+rate limit, a flood is dropped by the kernel and the hub's counters barely move; with the
+allowlist, the flood's sources never reach the hub.
+
+### Spoofed floods and the neighbour queue
+
+**Set this on every hub whose WAN is an Ethernet subnet** (not needed on point-to-point
+WANs such as PPPoE):
+
+```
+# /etc/sysctl.d/60-interguard-wan.conf
+# Short queues for neighbours that do not answer ARP/NDP, on the WAN interfaces
+# (eth-w1 here) and on interfaces created later (default).
+net.ipv4.neigh.default.unres_qlen_bytes = 4096
+net.ipv6.neigh.default.unres_qlen_bytes = 4096
+net.ipv4.neigh.eth-w1.unres_qlen_bytes = 4096
+net.ipv6.neigh.eth-w1.unres_qlen_bytes = 4096
+```
+
+Then `sysctl --system`. Why: under load, the hub answers every initiation with a cookie
+reply to its source address. When a flood spoofs source addresses of the hub's own WAN
+subnet that nobody uses, each reply waits in the kernel for an ARP (or NDP) answer that
+never comes, up to `unres_qlen_bytes` per address (208 KiB by default). Those waiting
+packets count against the send buffer of the hub's UDP socket (8 MB): with a few dozen
+such addresses it fills up, and the hub cannot send anything, data and keepalives of its
+established tunnels included, until the neighbour entries fail. The bench measured it:
+with 62 spoofed addresses on the WAN subnet, the two BGP sessions of the flooded hub
+dropped 5 times in 15 s, with the hub at 11% CPU. With 4 KiB per address (two or three
+packets, enough while a real neighbour answers), the socket stays below 250 KB and
+nothing flaps.
+
+This is not specific to InterGuard: any WireGuard implementation that sends cookie replies
+from its single socket is exposed the same way. Spoofed sources outside the WAN subnet are
+not a problem (their replies go to the gateway, whose address is known), nor are
+point-to-point WANs (no ARP). Recipe 1 or 2 also prevents it, by keeping the hub out of
+"under load".
+
+### No fail2ban or CrowdSec profile
+
+There is no log line to act on, on purpose: invalid packets are dropped silently (a log
+line per packet would let a flood fill the disk), and the counters above give the
+numbers. And UDP source addresses can be forged: banning addresses that send invalid
+packets would let an attacker get a real site banned by sending packets with its address.
+Recipe 2 limits each source without ever banning it, and recipe 1 only trusts addresses
+you chose.
+
+### What to alert on
+
+The alert rules of [Metrics](#alert-rules) cover the UDP port:
+
+- `InterGuardInvalidPackets`: a steady rate of invalid `mac1` packets (scans, a flood, a
+  site configured with another hub's key);
+- `InterGuardHandshakesRateLimited` and `InterGuardUnderLoad`: someone floods the port
+  with valid initiations, enough to make the hub defend itself;
+- `interguard_hub_unknown_peer_handshakes_total` rising every few seconds: a site with a
+  wrong key (see [Troubleshooting](#no-handshake-down-waiting-for-a-handshake)).
+
+With recipe 1 or 2 loaded, the nftables counters show the floods the kernel dropped; the
+hub's counters then only show what got through.
+
 ## Files and permissions
 
 | Path | Owner, mode | What |
