@@ -21,6 +21,10 @@
 # adds it live, changes its address and removes it; then a reload brings the
 # hub back to the file.
 #
+# igctl exporter runs in the hub's namespace from the start; its metrics are
+# scraped once t-a went up, down (link cut) and up again, then after traffic
+# and crafted handshake messages with an invalid mac1.
+#
 # Both tunnels use the same link-local addresses: only per-peer interfaces
 # make that possible.
 #
@@ -43,7 +47,7 @@
 # Without arguments, interguard and igctl are built from this tree and wireguard-go from
 # the upstream/master branch (git remote "upstream"). Needs Go, wg (from
 # wireguard-tools), ip, ping, and socat or python3 (to talk to the UAPI
-# socket); nft (nftables) is optional. Run as root, or as a normal user if user
+# socket), curl or python3 (to scrape the exporter); nft (nftables) is optional. Run as root, or as a normal user if user
 # namespaces are enabled: the script then re-executes itself with
 # `unshare -Urnm`, so nothing on the host is touched.
 
@@ -99,6 +103,22 @@ nd() { ip netns exec "$nsd" "$@"; }
 ping4="ping -4 -c 3 -i 0.2 -W 2"
 ping6="ping -6 -c 3 -i 0.2 -W 2"
 link_exists() { nh ip link show "$1" >/dev/null 2>&1; }
+# scrape: /metrics of the exporter in the hub's namespace, with curl or python3.
+scrape() {
+	if command -v curl >/dev/null; then
+		nh curl -sf http://127.0.0.1:10064/metrics
+	else
+		nh python3 -I -c 'import sys, urllib.request; sys.stdout.write(urllib.request.urlopen(sys.argv[1], timeout=10).read().decode())' \
+			http://127.0.0.1:10064/metrics
+	fi
+}
+# metric FILE NAME [INTERFACE]: the value of a metric of the hub, or of one of
+# its interfaces.
+metric() {
+	local labels="hub=\"$hub\""
+	[[ -n ${3:-} ]] && labels+=",interface=\"$3\","
+	awk -v p="$2{$labels" 'index($0, p) == 1 { print $2 }' "$1"
+}
 carrier_logs() { grep -cE "^INFO: carrier (up|down) hub=[^ ]+ interface=$1 " "$tmp/hub.log"; }
 # uapi HUB: sends stdin, a UAPI request ending with a blank line, to the
 # hub's socket and prints the reply.
@@ -266,6 +286,11 @@ INTERGUARD_CONFIG_DIR=$tmp/conf LOG_LEVEL=verbose \
 pids+=($!)
 hub_pid=$!
 
+# The exporter, in the hub's namespace, for the hub by name: it reads the hub
+# at each scrape.
+ip netns exec "$nsh" "$igctl" exporter --listen 127.0.0.1:10064 "$hub" >"$tmp/exporter.log" 2>&1 &
+pids+=($!)
+
 echo
 check "check: t-b in vrf-core from OverlayVRF" grep -q "vrf            vrf-core (from OverlayVRF)" "$tmp/check.out"
 check "check: t-a in no VRF (VRF = off)" grep -q "vrf            (none: VRF = off)" "$tmp/check.out"
@@ -380,6 +405,29 @@ else
 	fail "t-a gets carrier back"
 fi
 check "IPv4 hub -> a after recovery" nh $ping4 192.168.10.2
+
+# Metrics, scraped from igctl exporter: they move with traffic and events.
+check "exporter: /metrics answers" wait_for eval 'scrape >"$tmp/m1"'
+check "exporter: interguard_hub_up 1" grep -qx "interguard_hub_up{hub=\"$hub\"} 1" "$tmp/m1"
+check "metrics: t-a carrier went up twice, down once" eval \
+	'[[ $(metric "$tmp/m1" interguard_peer_carrier_up_changes_total t-a) == 2 && $(metric "$tmp/m1" interguard_peer_carrier_down_changes_total t-a) == 1 ]]'
+check "metrics: t-a carrier up" test "$(metric "$tmp/m1" interguard_peer_carrier_up t-a)" = 1
+check "metrics: t-a had a handshake" awk -v t="$(metric "$tmp/m1" interguard_peer_last_handshake_timestamp_seconds t-a)" 'BEGIN { exit !(t > 1700000000) }'
+nh ping -c 5 -i 0.2 -s 1000 -q 192.168.10.2 >/dev/null
+# Handshake initiations of random content: not made for the hub's key.
+for _ in 1 2 3; do
+	# One write, one datagram of 148 bytes: type 1, then random bytes.
+	na bash -c '{ printf "\001\000\000\000"; head -c 144 /dev/urandom; } | dd bs=148 count=1 iflag=fullblock status=none >/dev/udp/10.0.1.1/51820'
+done
+check "exporter: second scrape" eval 'scrape >"$tmp/m2"'
+check "metrics: t-a transmit bytes moved with traffic (5 x 1000 bytes)" eval \
+	'(( $(metric "$tmp/m2" interguard_peer_transmit_bytes_total t-a) >= $(metric "$tmp/m1" interguard_peer_transmit_bytes_total t-a) + 5000 ))'
+check "metrics: t-a receive bytes moved" eval \
+	'(( $(metric "$tmp/m2" interguard_peer_receive_bytes_total t-a) > $(metric "$tmp/m1" interguard_peer_receive_bytes_total t-a) ))'
+check "metrics: 3 more invalid mac1 packets" wait_for eval \
+	'scrape >"$tmp/m3" && (( $(metric "$tmp/m3" interguard_hub_invalid_mac1_packets_total) == $(metric "$tmp/m1" interguard_hub_invalid_mac1_packets_total) + 3 ))'
+check "igctl metrics: the same families as the exporter" bash -c "diff <('$igctl' metrics $hub | grep '^# TYPE') <(grep '^# TYPE' '$tmp/m2')"
+check "metrics: no key material" sh -c "! grep -qF -e '$(cat "$tmp/hub.key")' -e '$(cat "$tmp/a.psk")' '$tmp/m2'"
 
 # Any source: both peers send from an extra address that the hub routes back
 # through their interface. The hub delivers it, as designed.
