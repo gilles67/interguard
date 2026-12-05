@@ -84,12 +84,37 @@ host changes. As root, they also work and still stay isolated.
   binds the sockets with `SO_BINDTODEVICE` when `INTERGUARD_BENCH_BIND_DEVICE` is set: the
   same effect on the socket. Run `sudo tests/bgp/run.sh --scenario multiwan` to test
   `ip vrf exec` itself.
+- Scenarios `mesh` and `mesh-unnumbered`: [`examples/mesh/`](../examples/mesh/) as it is,
+  built by `setup-mesh.sh`: three InterGuard routers, two WANs each, 12 tunnels, 24 BGP
+  sessions with BFD.
+
+  ```
+                          internet (routes between the two ISPs)
+            br-w1 192.0.2.254/24 (ISP A)       br-w2 198.51.100.254/24 (ISP B)
+             /          |          \             /          |          \
+        eth-w1       eth-w1      eth-w1      eth-w2      eth-w2      eth-w2
+      paris .1      lyon .2    nantes .3    paris .1    lyon .2    nantes .3
+        |              |           |
+     eth-lan        eth-lan     eth-lan        (in vrf-core, 192.168.N.1/24)
+        |              |           |
+    lan-paris       lan-lyon    lan-nantes     (a host at 192.168.N.10)
+  ```
+
+  Each router namespace gets the VRFs of `common/networkd/*.netdev`, the addresses and
+  gateways of `common/networkd/20-eth-*.network` (paris's values, the others from the
+  comments), the sysctls of `common/sysctl.d/`, two hubs from `ROUTER/wan1.conf` and
+  `wan2.conf` with their keys, and FRR with `ROUTER/frr.conf`. The only changes, scripted:
+  hubs renamed `paris-wan1` and so on (config, key file and `PrivateKeyFile` line), since
+  the six hubs share one socket and lock directory, and the uplinks are veths. The example's
+  WAN addresses are documentation ranges, used as they are. `mesh-unnumbered` loads
+  `ROUTER/wan1-unnumbered.conf`, `wan2-unnumbered.conf` (no tunnel addresses) and
+  `frr-unnumbered.conf` instead (BGP over IPv6 link-local).
 
 ### Running it
 
 ```sh
-tests/bgp/run.sh                     # every scenario, about 2 minutes
-tests/bgp/run.sh --scenario vrf      # one scenario: default, vrf, multiwan or all
+tests/bgp/run.sh                     # every scenario, about 2 minutes (mesh: 30 s each)
+tests/bgp/run.sh --scenario vrf      # one scenario: default, vrf, multiwan, mesh, mesh-unnumbered or all
 tests/bgp/run.sh --shell             # build the bench and open a shell in it
 ```
 
@@ -155,6 +180,41 @@ For `multiwan`, run.sh checks:
   (<= 3.5 s), `w1-` interfaces without carrier (<= DeadTimeout + 2.5 s), WAN 2 untouched,
   ping over WAN 2.
 - **c.** WAN 1 returns: carrier (<= 5 s), BFD, BGP and the preferred WAN 1 path come back.
+- **d.** The exporter in a management VRF: the hub namespace gets `vrf-mgmt` with
+  `mgmt0` 10.99.0.1, and run.sh starts the command of `interguard-exporter.service`
+  (its `ExecStart`, read from the unit) with `MGMT_VRF=vrf-mgmt`, `LISTEN=10.99.0.1:10064`
+  and `HUBS="wan1 wan2"`. It checks that the exporter answers from `vrf-mgmt`, that
+  `interguard_hub_up` is 1 for both hubs, that its socket is bound to `vrf-mgmt`, that it
+  cannot be reached from `vrf-wan1`, `vrf-wan2` or the default VRF, and that `igctl` runs
+  without any capability. As real root, it also checks the `wan_vrf` label of
+  `interguard_hub_info` and starts the exporter with `ip vrf exec`; otherwise the bench
+  build of `igctl` binds its socket instead (`cmd/igctl/bindtodevice_bench.go`).
+
+For `mesh` and `mesh-unnumbered`, run.sh checks, with the measured time of each event:
+
+- **1.** All 24 sessions `Established` (8 per router, <= 90 s), BFD up on all of them,
+  every pair of routers on its wan1-wan1 tunnel in both directions (`ip route get` of the
+  other LAN in `vrf-core` gives `w1-ROUTER-w1`), and every LAN host pings every other.
+  `mesh-unnumbered` also checks that the sessions are on interfaces and the routes go
+  through IPv6 link-local next hops.
+- **2.** WAN 1 of `paris` goes down (its port on the ISP A bridge, so both directions):
+  paris's 4 sessions over WAN 1 down (<= 3 s), paris <-> lyon and paris <-> nantes on
+  their wan2-wan2 tunnels (<= 3.5 s), lyon <-> nantes still on wan1-wan1 without any flap,
+  pings over WAN 2.
+- **3.** WAN 1 comes back: every pair back on wan1-wan1, 24 sessions again.
+- **4.** The four paris-lyon tunnels go down (`prohibit` routes to lyon's WAN addresses in
+  paris's WAN VRFs, so the WANs and the other pairs stay up): the 8 paris-lyon sessions
+  down (<= 3 s), paris -> lyon and lyon -> paris through nantes (`w1-nantes-w1`,
+  <= 3.5 s), pings both ways, no flap on the paris-nantes and lyon-nantes sessions; then
+  the tunnels come back and so does the direct path.
+- **5.** `paris-wan1` is reloaded with one peer changed (MTU 1400 on `lyon-w1`): the reload
+  says `1 changed; 3 peers untouched`, the MTU is set, and none of the 24 sessions flapped
+  (FRR's counts of established and dropped sessions are unchanged).
+
+A mesh failure usually shows in the paths: `ip -n paris route get 192.168.2.10 vrf
+vrf-core` says which tunnel carries paris -> lyon, and `ip netns exec paris vtysh -N paris
+-c 'show bgp vrf vrf-core summary'` which sessions are up. In `--shell`, the routers are
+`paris`, `lyon`, `nantes`, their LAN hosts `lan-paris`... and the ISPs `internet`.
 
 ### Reading the results
 
@@ -193,7 +253,9 @@ Things to know when reading the times:
 scenario:
 
 - `hub-interguard.log`: InterGuard, with an `INFO: carrier up|down ... reason=...` line
-  for every carrier change;
+  for every carrier change (`hub-wanN-interguard.log` for `multiwan`,
+  `ROUTER-wanN-interguard.log` for the mesh, `hub-exporter.log` for the exporter);
+- `ip-state.txt`: links, addresses, routes and rules of every namespace at teardown;
 - `site1-wireguard-go.log`, `site2-wireguard-go.log`;
 - `NS-DAEMON.log` for each FRR daemon (`hub-bgpd.log`, `site1-bfdd.log`...), and
   `NS-frr-start.log` for startup and config loading.

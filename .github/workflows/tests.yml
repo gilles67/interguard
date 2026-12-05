@@ -39,7 +39,7 @@ on:
         # Keep in sync with the scenarios of tests/bgp/run.sh.
         description: BGP bench scenario
         type: choice
-        options: [all, default, vrf, multiwan]
+        options: [all, default, vrf, multiwan, mesh, mesh-unnumbered]
         default: all
 
 permissions: {} # each job asks for what it needs
@@ -103,7 +103,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: ${{ fromJSON((inputs.scenario == '' || inputs.scenario == 'all') && '["default","vrf","multiwan"]' || format('["{0}"]', inputs.scenario)) }}
+        # Keep in sync with ALL_SCENARIOS in tests/bgp/run.sh.
+        scenario: ${{ fromJSON((inputs.scenario == '' || inputs.scenario == 'all') && '["default","vrf","multiwan","mesh","mesh-unnumbered"]' || format('["{0}"]', inputs.scenario)) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

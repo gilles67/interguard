@@ -151,11 +151,12 @@ Goal: the hub survives whatever happens around it, and we know it from tests.
   each, BGP and BFD on every tunnel; checks the failover when one WAN of a router goes
   down, and the transit through the third router when a direct tunnel goes down. It loads
   `examples/mesh/` as it is (hubs renamed `paris-wan1` and so on, since the six hubs of the
-  bench share one socket and lock directory).
+  bench share one socket and lock directory). **Done.**
 - From 0.2.0: BGP unnumbered in the full mesh (peer-groups on interfaces), as a variant of
-  the `mesh` scenario, then in `examples/mesh/` if it holds; `examples/mesh/` compared with
-  the real three-router mesh; the exporter started with `MGMT_VRF` (`ip vrf exec`) in the
-  root tests.
+  the `mesh` scenario, then in `examples/mesh/` if it holds (**done**: `mesh-unnumbered`,
+  and the `*-unnumbered.conf` files of the example); `examples/mesh/` compared with the
+  real three-router mesh; the exporter started with `MGMT_VRF` (`ip vrf exec`) in the
+  root tests (**done**: step d of the `multiwan` scenario).
 - Root tests (`tests/hub-netns.sh`, integration tag, BGP bench) run automatically in CI,
   not only by hand.
 

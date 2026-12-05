@@ -32,6 +32,13 @@ All notable changes to InterGuard are listed here. The format follows
   the UAPI socket and of `/run/interguard`, a non-root user refused by the socket, the
   nftables anti-spoofing recipe loaded from `docs/operations.md` (IPv6 now checked too).
   `docs/operations.md` lists the expected modes ("Files and permissions").
+- BGP bench: `mesh` scenario, `examples/mesh/` as it is (three routers, two WANs each, 24
+  BGP sessions with BFD): preferred paths, WAN failover, transit through the third router,
+  reload without flap, each with its measured time; `mesh-unnumbered`, the same with BGP
+  unnumbered, which passes every check: the example now has the unnumbered variant
+  (`ROUTER/wan1-unnumbered.conf`, `wan2-unnumbered.conf`, `frr-unnumbered.conf`, made by
+  `gen.sh`). The `multiwan` scenario also runs the exporter the way its unit does with
+  `MGMT_VRF`, and checks it serves both hubs in the management VRF only.
 - Root tests in GitHub Actions on every push to `main`, on pull requests that touch the
   code, and every night: integration tests, `tests/hub-netns.sh`, the BGP bench (one job
   per scenario), the package install test; logs kept as artifacts when one fails.

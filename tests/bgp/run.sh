@@ -3,14 +3,21 @@
 #
 # Copyright (C) 2026 gilles67.
 #
-# Usage: tests/bgp/run.sh [--scenario default|vrf|multiwan|all] [--shell]
+# Usage: tests/bgp/run.sh [--scenario default|vrf|multiwan|mesh|mesh-unnumbered|all] [--shell]
 #
 # Builds the BGP bench (setup.sh), checks it, and tears it down (teardown.sh),
 # for each scenario:
 #   default  peer interfaces and BGP in the hub's default VRF
 #   vrf      peer interfaces in VRF vrf-core on the hub, BGP in that VRF
 #   multiwan two hubs, one per WAN VRF, each site reachable over both WANs
-#            (examples/multi-wan); see run_multiwan for its checks
+#            (examples/multi-wan), and the exporter in a management VRF; see
+#            run_multiwan for its checks
+#   mesh     three InterGuard routers with two WANs each, examples/mesh as it
+#            is (setup-mesh.sh); see run_mesh for its checks
+#   mesh-unnumbered  the same with BGP unnumbered (ROUTER/frr-unnumbered.conf)
+#
+# The list of scenarios is also in .github/workflows/tests.yml (options of
+# the manual run, and the matrix): keep them in sync.
 #
 # Checks, each reported as [OK] or [ÉCHEC]:
 #   a. both BGP sessions reach Established (with BFD up);
@@ -36,15 +43,16 @@ here=$(cd "$(dirname "$0")" && pwd)
 source "$here/lib.sh"
 
 args=("$@") # the loop below consumes them; env.sh needs them again
-scenarios=(default vrf multiwan)
+ALL_SCENARIOS=(default vrf multiwan mesh mesh-unnumbered)
+scenarios=("${ALL_SCENARIOS[@]}")
 shell=false
 while (($#)); do
 	case "$1" in
 	--scenario)
 		case "${2:-}" in
-		default | vrf | multiwan) scenarios=("$2") ;;
-		all) scenarios=(default vrf multiwan) ;;
-		*) die "--scenario takes default, vrf, multiwan or all" ;;
+		default | vrf | multiwan | mesh | mesh-unnumbered) scenarios=("$2") ;;
+		all) scenarios=("${ALL_SCENARIOS[@]}") ;;
+		*) die "--scenario takes ${ALL_SCENARIOS[*]} or all" ;;
 		esac
 		shift 2
 		;;
@@ -52,7 +60,7 @@ while (($#)); do
 		shell=true
 		shift
 		;;
-	*) die "usage: $0 [--scenario default|vrf|multiwan|all] [--shell]" ;;
+	*) die "usage: $0 [--scenario default|vrf|multiwan|mesh|mesh-unnumbered|all] [--shell]" ;;
 	esac
 done
 
@@ -78,6 +86,8 @@ if $shell; then
 	case $scenario in
 	vrf) "$here/setup.sh" --vrf || exit 1 ;;
 	multiwan) "$here/setup-multiwan.sh" || exit 1 ;;
+	mesh) "$here/setup-mesh.sh" || exit 1 ;;
+	mesh-unnumbered) "$here/setup-mesh.sh" --unnumbered || exit 1 ;;
 	*) "$here/setup.sh" || exit 1 ;;
 	esac
 	cat <<EOF
@@ -376,15 +386,314 @@ run_multiwan() {
 	check "4 sessions Established" all_up "${MW_PEERS_W1[@]}" "${MW_PEERS_W2[@]}"
 	check "ping paris -> lyon again" wait_until 10 ping_mw
 
+	echo "d. the exporter in a management VRF, as interguard-exporter.service runs it"
+	exporter_in_mgmt_vrf
+
 	"$here/teardown.sh"
 }
 
-for s in "${scenarios[@]}"; do
-	if [[ $s == multiwan ]]; then
-		run_multiwan
+# scrape_from VRF: GET /metrics of the exporter (10.99.0.1:10064), from a
+# socket in VRF ("" for the default VRF), in the hub's namespace.
+scrape_from() {
+	in_ns hub python3 -I -c '
+import socket, sys
+s = socket.socket()
+if sys.argv[1]:
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, sys.argv[1].encode())
+s.settimeout(3)
+s.connect(("10.99.0.1", 10064))
+s.sendall(b"GET /metrics HTTP/1.0\r\n\r\n")
+data = b""
+while True:
+    chunk = s.recv(65536)
+    if not chunk:
+        break
+    data += chunk
+sys.stdout.write(data.decode())
+' "$1"
+}
+
+# exporter_in_mgmt_vrf starts the exporter with the command of
+# contrib/systemd/interguard-exporter.service (its ExecStart, $$ unescaped
+# as systemd does), with MGMT_VRF=vrf-mgmt, and checks it serves both hubs
+# in the management VRF only.
+exporter_in_mgmt_vrf() {
+	local unit=$REPO_DIR/contrib/systemd/interguard-exporter.service cmd mgmt_vrf bind_device="" pid
+	cmd=$(sed -n "s/^ExecStart=\/bin\/sh -c '\(.*\)'$/\1/p" "$unit" | sed -e 's/\$\$/$/g' -e "s|/usr/bin/igctl|$IGCTL|")
+	[[ -n $cmd ]] || {
+		ko "no ExecStart=/bin/sh -c '...' line in $unit"
+		return
+	}
+	ip -n hub link add vrf-mgmt type vrf table 110
+	ip -n hub link set vrf-mgmt up
+	ip -n hub link add mgmt0 type dummy
+	ip -n hub link set mgmt0 master vrf-mgmt
+	ip -n hub addr add 10.99.0.1/24 dev mgmt0
+	ip -n hub link set mgmt0 up
+	if [[ $IG_BENCH_REAL_ROOT == 1 ]]; then
+		mgmt_vrf=vrf-mgmt
+		echo "  (ip vrf exec vrf-mgmt, as the unit does with MGMT_VRF)"
 	else
-		run_scenario "$s"
+		mgmt_vrf=""
+		bind_device=vrf-mgmt
+		echo "  (not real root: the unit's command without ip vrf exec, the socket bound to vrf-mgmt by the bench build)"
 	fi
+	MGMT_VRF=$mgmt_vrf LISTEN=10.99.0.1:10064 HUBS="wan1 wan2" INTERGUARD_BENCH_BIND_DEVICE=$bind_device \
+		ip netns exec hub /bin/sh -c "$cmd" >>"$STATE/logs/hub-exporter.log" 2>&1 &
+	pid=$!
+	echo "$pid" >"$STATE/exporter.pid"
+	check "the exporter answers from vrf-mgmt" wait_until 5 eval 'scrape_from vrf-mgmt >"$STATE/metrics" 2>/dev/null'
+	check "interguard_hub_up is 1 for wan1 and wan2" eval \
+		'grep -qx "interguard_hub_up{hub=\"wan1\"} 1" "$STATE/metrics" && grep -qx "interguard_hub_up{hub=\"wan2\"} 1" "$STATE/metrics"'
+	# The WAN VRF of a hub is read from the cgroup ip vrf exec puts it in;
+	# the bench's stand-in (a variable in /proc/PID/environ) cannot be read
+	# by an igctl without capabilities.
+	if [[ $IG_BENCH_REAL_ROOT == 1 ]]; then
+		check "interguard_hub_info gives each hub its WAN VRF" eval \
+			'grep -q "interguard_hub_info{hub=\"wan1\",.*wan_vrf=\"vrf-wan1\"" "$STATE/metrics" && grep -q "interguard_hub_info{hub=\"wan2\",.*wan_vrf=\"vrf-wan2\"" "$STATE/metrics"'
+	else
+		echo "  SKIP     interguard_hub_info's wan_vrf label (needs the hubs started with ip vrf exec: real root)"
+	fi
+	check "its socket is bound to vrf-mgmt (ss: 10.99.0.1%vrf-mgmt:10064)" eval \
+		'in_ns hub ss -tlnH | grep -q "10.99.0.1%vrf-mgmt:10064"'
+	check "not reachable from vrf-wan1" eval '! scrape_from vrf-wan1 >/dev/null 2>&1'
+	check "not reachable from vrf-wan2" eval '! scrape_from vrf-wan2 >/dev/null 2>&1'
+	check "not reachable from the default VRF" eval '! scrape_from "" >/dev/null 2>&1'
+	check "igctl runs without any capability" eval \
+		'grep -qx "CapEff:[[:space:]]*0000000000000000" "/proc/$pid/status"'
+	stop_pid "$pid"
+}
+
+# --- mesh ----------------------------------------------------------------------
+
+# mesh_states ROUTER: "NEIGHBOR STATE" for each BGP session of ROUTER, in one
+# vtysh call.
+mesh_states() {
+	vty "$1" "show bgp vrf vrf-core summary json" 2>/dev/null | python3 -I -c '
+import json, sys
+try:
+    j = json.load(sys.stdin)
+except ValueError:
+    sys.exit()
+for k, v in j.get("ipv4Unicast", {}).get("peers", {}).items():
+    print(k, v.get("state"))
+'
+}
+# mesh_flaps ROUTER: "NEIGHBOR ESTABLISHED DROPPED UPTIME_MS" for each session.
+mesh_flaps() {
+	vty "$1" "show bgp vrf vrf-core neighbors json" 2>/dev/null | python3 -I -c '
+import json, sys
+try:
+    j = json.load(sys.stdin)
+except ValueError:
+    sys.exit()
+for k, v in sorted(j.items()):
+    if isinstance(v, dict) and "bgpState" in v:
+        print(k, v.get("connectionsEstablished"), v.get("connectionsDropped"), v.get("bgpTimerUpMsec", 0))
+'
+}
+# mesh_up_count ROUTER [IFACE-PATTERN]: sessions Established (on interfaces
+# matching the pattern, default all).
+mesh_up_count() {
+	local r=$1 pat=${2:-.} n=0 id iface state
+	declare -A st=()
+	while read -r id state; do st[$id]=$state; done < <(mesh_states "$r")
+	while read -r id iface; do
+		[[ $iface =~ $pat && ${st[$id]:-} == Established ]] && n=$((n + 1))
+	done < <(mesh_sessions "$r")
+	echo "$n"
+}
+# mesh_bfd_up_count ROUTER: BFD sessions up on ROUTER.
+mesh_bfd_up_count() {
+	vty "$1" "show bfd vrf vrf-core peers json" 2>/dev/null | python3 -I -c '
+import json, sys
+try:
+    print(sum(1 for p in json.load(sys.stdin) if p.get("status") == "up"))
+except ValueError:
+    print(0)
+'
+}
+mesh_all_bfd() { # BFD up on all 24 sessions
+	local r
+	for r in "${MESH_ROUTERS[@]}"; do [[ $(mesh_bfd_up_count "$r") == 8 ]] || return 1; done
+}
+mesh_all_up() { # all 24 sessions Established
+	local r
+	for r in "${MESH_ROUTERS[@]}"; do [[ $(mesh_up_count "$r") == 8 ]] || return 1; done
+}
+lan_ip() { case $1 in paris) echo 192.168.1.10 ;; lyon) echo 192.168.2.10 ;; nantes) echo 192.168.3.10 ;; esac }
+# mesh_via FROM TO IFACE: FROM sends to TO's LAN over IFACE.
+mesh_via() { ip -n "$1" route get "$(lan_ip "$2")" vrf vrf-core 2>/dev/null | grep -q " dev $3 "; }
+mesh_ping() { in_ns "lan-$1" ping -c 3 -i 0.2 -W 2 "$(lan_ip "$2")" >/dev/null 2>&1; } # mesh_ping FROM TO
+all_lans() { # every LAN reaches every other
+	local a b
+	for a in "${MESH_ROUTERS[@]}"; do for b in "${MESH_ROUTERS[@]}"; do
+		[[ $a == "$b" ]] || mesh_ping "$a" "$b" || return 1
+	done; done
+}
+all_w11() { # every pair on its wan1-wan1 tunnel, both ways
+	local a b
+	for a in "${MESH_ROUTERS[@]}"; do for b in "${MESH_ROUTERS[@]}"; do
+		[[ $a == "$b" ]] || mesh_via "$a" "$b" "w1-$b-w1" || return 1
+	done; done
+}
+# flaps_snapshot: established/dropped counts of every session of the mesh.
+flaps_snapshot() {
+	local r
+	for r in "${MESH_ROUTERS[@]}"; do mesh_flaps "$r" | awk -v r="$r" '{ print r, $1, $2, $3 }'; done
+}
+# flaps_same BEFORE PATTERN: the sessions whose line matches PATTERN have the
+# same counts as in BEFORE (a flaps_snapshot).
+flaps_same() {
+	diff <(grep -E "$2" <<<"$1") <(flaps_snapshot | grep -E "$2") >/dev/null
+}
+# sessions_of ROUTER OTHER: a pattern of ROUTER's session ids towards OTHER.
+sessions_of() {
+	local ids
+	ids=$(mesh_sessions "$1" | awk -v o="$2" '$2 ~ "-" o "-" { print $1 }' | paste -sd'|')
+	echo "^$1 ($ids) "
+}
+
+cond_paris_lyon_w22() { mesh_via paris lyon w2-lyon-w2; }
+cond_paris_nantes_w22() { mesh_via paris nantes w2-nantes-w2; }
+cond_lyon_paris_w22() { mesh_via lyon paris w2-paris-w2; }
+cond_nantes_paris_w22() { mesh_via nantes paris w2-paris-w2; }
+cond_paris_w1_down() { [[ $(mesh_up_count paris '^w1-') == 0 ]]; }
+cond_paris_w11_back() { mesh_via paris lyon w1-lyon-w1 && mesh_via paris nantes w1-nantes-w1; }
+cond_others_w11_back() { mesh_via lyon paris w1-paris-w1 && mesh_via nantes paris w1-paris-w1; }
+cond_all_up() { mesh_all_up; }
+cond_pl_down() { [[ $(mesh_up_count paris '-lyon-') == 0 && $(mesh_up_count lyon '-paris-') == 0 ]]; }
+cond_paris_lyon_transit() { mesh_via paris lyon w1-nantes-w1; }
+cond_lyon_paris_transit() { mesh_via lyon paris w1-nantes-w1; }
+cond_pl_back() { mesh_via paris lyon w1-lyon-w1 && mesh_via lyon paris w1-paris-w1; }
+
+run_mesh() {
+	local variant=$1 setup_args=() start before t
+	echo
+	if [[ $variant == mesh-unnumbered ]]; then
+		echo "=== Scenario mesh-unnumbered: examples/mesh with BGP unnumbered (frr-unnumbered.conf)"
+		setup_args=(--unnumbered)
+	else
+		echo "=== Scenario mesh: three routers, two WANs each, examples/mesh as it is"
+	fi
+	"$here/setup-mesh.sh" "${setup_args[@]}" >/dev/null || {
+		ko "setup failed"
+		return
+	}
+
+	echo "1. 24 BGP sessions, every LAN reachable, wan1-wan1 preferred"
+	start=$(now)
+	if wait_until 90 mesh_all_up; then
+		ok "24 sessions Established (8 per router) after $(since "$start") s (expected <= 90 s)"
+	else
+		ko "not all sessions Established after 90 s: paris $(mesh_up_count paris), lyon $(mesh_up_count lyon), nantes $(mesh_up_count nantes) of 8"
+	fi
+	start=$(now)
+	if wait_until 60 mesh_all_bfd; then
+		ok "BFD up on the 24 sessions after $(since "$start") s more (expected <= 60 s)"
+	else
+		ko "BFD not up everywhere: paris $(mesh_bfd_up_count paris), lyon $(mesh_bfd_up_count lyon), nantes $(mesh_bfd_up_count nantes) of 8"
+	fi
+	start=$(now)
+	if wait_until 30 all_w11; then
+		ok "each pair, both ways, on its wan1-wan1 tunnel after $(since "$start") s (expected <= 30 s)"
+	else
+		ko "not every pair on its wan1-wan1 tunnel"
+	fi
+	check "every LAN reaches every LAN (6 pings)" all_lans
+	if [[ $variant == mesh-unnumbered ]]; then
+		check "unnumbered: sessions on interfaces, IPv4 routes via IPv6 link-local next hops" eval \
+			'ip -n paris route get 192.168.2.10 vrf vrf-core | grep -q "via inet6 fe80:.* dev w1-lyon-w1" &&
+			 [[ $(mesh_sessions paris | awk "\$1 !~ /^w[12]-/" | wc -l) == 0 ]]'
+	fi
+
+	echo "2. WAN 1 of paris down (both directions)"
+	before=$(flaps_snapshot)
+	start=$(now)
+	ip -n internet link set paris-w1 down
+	observe "$start" 15 paris_w1_down paris_lyon_w22 paris_nantes_w22 lyon_paris_w22 nantes_paris_w22
+	within paris_w1_down 3 "paris: the 4 sessions over its WAN 1 down"
+	within paris_lyon_w22 3.5 "paris -> lyon moved to w2-lyon-w2 (wan2-wan2)"
+	within paris_nantes_w22 3.5 "paris -> nantes moved to w2-nantes-w2"
+	within lyon_paris_w22 3.5 "lyon -> paris moved to w2-paris-w2"
+	within nantes_paris_w22 3.5 "nantes -> paris moved to w2-paris-w2"
+	check "lyon <-> nantes untouched: still wan1-wan1" eval 'mesh_via lyon nantes w1-nantes-w1 && mesh_via nantes lyon w1-lyon-w1'
+	check "lyon <-> nantes sessions did not flap" flaps_same "$before" "$(sessions_of lyon nantes)|$(sessions_of nantes lyon)"
+	check "ping paris -> lyon and nantes over WAN 2" eval 'mesh_ping paris lyon && mesh_ping paris nantes'
+
+	echo "3. WAN 1 of paris back"
+	start=$(now)
+	ip -n internet link set paris-w1 up
+	observe "$start" 90 paris_w11_back others_w11_back all_up
+	within paris_w11_back 90 "paris -> lyon and nantes back on wan1-wan1"
+	within others_w11_back 90 "lyon and nantes -> paris back on wan1-wan1"
+	within all_up 90 "24 sessions Established again"
+	check "every LAN reaches every LAN" wait_until 10 all_lans
+
+	check "BFD up on the 24 sessions again" wait_until 60 mesh_all_bfd
+
+	echo "4. the four paris-lyon tunnels down: transit through nantes"
+	local lyon_w1 lyon_w2
+	lyon_w1=$(network_addr_of lyon 1)
+	lyon_w2=$(network_addr_of lyon 2)
+	before=$(flaps_snapshot)
+	start=$(now)
+	for w in 1 2; do
+		for dst in "$lyon_w1" "$lyon_w2"; do
+			ip -n paris route add prohibit "$dst/32" vrf "vrf-wan$w"
+		done
+	done
+	observe "$start" 15 pl_down paris_lyon_transit lyon_paris_transit
+	within pl_down 3 "the 8 paris-lyon sessions down (4 on each side)"
+	within paris_lyon_transit 3.5 "paris -> lyon through nantes (w1-nantes-w1)"
+	within lyon_paris_transit 3.5 "lyon -> paris through nantes (w1-nantes-w1)"
+	check "ping paris -> lyon through nantes" mesh_ping paris lyon
+	check "ping lyon -> paris through nantes" mesh_ping lyon paris
+	check "paris-nantes and lyon-nantes sessions did not flap" flaps_same "$before" \
+		"$(sessions_of paris nantes)|$(sessions_of nantes paris)|$(sessions_of lyon nantes)|$(sessions_of nantes lyon)"
+	start=$(now)
+	for w in 1 2; do
+		for dst in "$lyon_w1" "$lyon_w2"; do
+			ip -n paris route del prohibit "$dst/32" vrf "vrf-wan$w"
+		done
+	done
+	observe "$start" 90 pl_back all_up
+	within pl_back 90 "paris <-> lyon back on w1-lyon-w1 / w1-paris-w1"
+	within all_up 90 "24 sessions Established again"
+	check "BFD up on the 24 sessions again" wait_until 60 mesh_all_bfd
+
+	echo "5. reload of paris-wan1 with one peer changed (lyon-w1: MTU 1400)"
+	wait_until 30 mesh_all_up >/dev/null
+	before=$(flaps_snapshot)
+	start=$(now)
+	sed -i '0,/^Interface = lyon-w1$/s//&\nMTU = 1400/' "$STATE/interguard/paris-wan1.conf"
+	check "interguard reload paris-wan1: 1 changed, 3 untouched" eval \
+		'"$INTERGUARD" reload paris-wan1 | grep -q "reloaded: 1 changed; 3 peers untouched"'
+	check "w1-lyon-w1 has MTU 1400" eval 'ip -n paris link show w1-lyon-w1 | grep -q "mtu 1400"'
+	sleep 3 # BFD would take a session down within 1 s
+	check "no session of the mesh flapped (24 sessions, counts unchanged)" flaps_same "$before" .
+	check "every LAN reaches every LAN" all_lans
+
+	"$here/teardown.sh"
+}
+
+# network_addr_of ROUTER W: ROUTER's WAN W address, from examples/mesh.
+network_addr_of() {
+	local f=$REPO_DIR/examples/mesh/common/networkd/20-eth-w$2.network a
+	if [[ $1 == paris ]]; then
+		a=$(awk -F= '$1 == "Address" { print $2; exit }' "$f")
+	else
+		a=$(grep -o "$1 *Address=[0-9./]*" "$f" | sed 's/.*Address=//')
+	fi
+	echo "${a%/*}"
+}
+
+for s in "${scenarios[@]}"; do
+	case $s in
+	multiwan) run_multiwan ;;
+	mesh | mesh-unnumbered) run_mesh "$s" ;;
+	*) run_scenario "$s" ;;
+	esac
 done
 
 echo

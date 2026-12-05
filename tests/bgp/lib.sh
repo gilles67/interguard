@@ -60,7 +60,9 @@ build_binaries() {
 	fi
 	if [[ -z ${IGCTL:-} ]]; then
 		echo "Building igctl..."
-		(cd "$REPO_DIR" && go build -o "$BIN_DIR/igctl" ./cmd/igctl)
+		# interguard_bench: the exporter's socket can be bound to a VRF
+		# without ip vrf exec (cmd/igctl/bindtodevice_bench.go).
+		(cd "$REPO_DIR" && go build -tags interguard_bench -o "$BIN_DIR/igctl" ./cmd/igctl)
 		IGCTL=$BIN_DIR/igctl
 	fi
 	if [[ -z ${WIREGUARD_GO:-} ]]; then
@@ -241,4 +243,36 @@ check() { # check DESCRIPTION COMMAND...
 	local what=$1
 	shift
 	if "$@"; then ok "$what"; else ko "$what"; fi
+}
+
+# --- mesh (setup-mesh.sh, examples/mesh) ----------------------------------------
+
+MESH_ROUTERS=(paris lyon nantes)
+
+# start_mesh_hub ROUTER W: starts hub ROUTER-wanW in namespace ROUTER, in the
+# WAN VRF of examples/mesh/ROUTER/wanW.env: with ip vrf exec as real root,
+# else bound to it by the bench build.
+start_mesh_hub() {
+	local r=$1 w=$2 hub=$1-wan$2 vrf vrf_exec=() bind_device=""
+	vrf=$(sed -n 's/^WAN_VRF=//p' "$REPO_DIR/examples/mesh/$r/wan$w.env")
+	if [[ ${IG_BENCH_REAL_ROOT:-} == 1 ]]; then
+		vrf_exec=(ip vrf exec "$vrf")
+	else
+		bind_device=$vrf
+	fi
+	INTERGUARD_CONFIG_DIR=$STATE/interguard LOG_LEVEL=verbose INTERGUARD_BENCH_BIND_DEVICE=$bind_device \
+		ip netns exec "$r" "${vrf_exec[@]}" "$INTERGUARD" -f "$hub" >>"$STATE/logs/$r-wan$w-interguard.log" 2>&1 &
+	echo $! >"$STATE/$hub-interguard.pid"
+}
+
+# mesh_ifaces ROUTER: the tunnel interfaces of ROUTER (Prefix + Interface of
+# its two hubs' peers).
+mesh_ifaces() {
+	awk '/^Prefix = / { p = $3 } /^Interface = / { print p $3 }' "$STATE/interguard/$1"-wan[12].conf
+}
+
+# mesh_sessions ROUTER: "NEIGHBOR INTERFACE" for each BGP session of ROUTER,
+# from the FRR config it runs (descriptions end with "over INTERFACE").
+mesh_sessions() {
+	awk '$1 == "neighbor" && $3 == "description" { print $2, $NF }' "/etc/frr/$1/frr.conf"
 }

@@ -151,6 +151,12 @@ Landed so far:
   `tests/package/install-deb.sh`, which runs two hubs under their units
   (`IG_PKG_PRIVILEGED=1` adds `ip vrf exec` under the unit, rootful only). Every directive
   left out has a comment in the unit saying why.
+- BGP bench `mesh` and `mesh-unnumbered` (0.3.0): `tests/bgp/setup-mesh.sh` builds
+  `examples/mesh/` as it is (only the hub names change, scripted); checks in `run_mesh`
+  of `tests/bgp/run.sh`. `gen.sh` also writes the unnumbered variant (`*-unnumbered.conf`),
+  checked by `mesh_example_test.go`. Exporter with `MGMT_VRF`: step d of `multiwan`;
+  `cmd/igctl/bindtodevice_bench.go` (build tag `interguard_bench`) stands in for
+  `ip vrf exec` without real root, like `conn/bindtodevice_bench.go` for the hubs.
 
 Next steps up to 1.0.0 are in
 [`docs/roadmap.md`](docs/roadmap.md).
