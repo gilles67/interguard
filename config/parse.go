@@ -79,7 +79,7 @@ type section struct {
 
 // Load reads and validates the config file at path.
 func Load(path string) (*Config, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- the config file, chosen by the administrator
 	if err != nil {
 		return nil, err
 	}

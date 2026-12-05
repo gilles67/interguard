@@ -55,7 +55,10 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
-		stdout.Write(b)
+		if _, err := stdout.Write(b); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
 		return code
 	}
 	for i, h := range hubs {
@@ -91,7 +94,7 @@ func printStatus(w io.Writer, st *hubstate.Hub, now time.Time) {
 			orDash(p.Interface), peerState(&p), since(p.LastHandshake, now),
 			humanBytes(p.RxBytes), humanBytes(p.TxBytes), orDash(p.Endpoint), p.PublicKey)
 	}
-	tw.Flush()
+	_ = tw.Flush() // stdout: nothing to do if it is gone
 }
 
 // peerState is "up", "down (reason)", or "admin down" for an interface set

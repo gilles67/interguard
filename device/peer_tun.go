@@ -83,7 +83,7 @@ func (peer *Peer) attachTUNWithReason(t tun.Device, reason string) error {
 	if err != nil {
 		return fmt.Errorf("unable to read TUN MTU: %w", err)
 	}
-	peer.iface.mtu.Store(int32(min(mtu, MaxContentSize)))
+	peer.iface.mtu.Store(int32(min(mtu, MaxContentSize))) // #nosec G115 -- at most MaxContentSize
 	peer.iface.dev.Store(&tunRef{t})
 
 	device.state.stopping.Add(1)      // RoutineReadFromTUN

@@ -164,12 +164,12 @@ func main() {
 			os.Exit(ExitSetupFailed)
 		}
 
-		process, err := os.StartProcess(path, os.Args, attr)
+		process, err := os.StartProcess(path, os.Args, attr) // #nosec G702 -- re-executes interguard itself to go to the background, as wireguard-go does
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Failed to daemonize: %v\n", err)
 			os.Exit(ExitSetupFailed)
 		}
-		process.Release()
+		_ = process.Release()
 		return
 	}
 
@@ -266,7 +266,7 @@ func main() {
 	// clean up: closing the hub deletes its interfaces
 
 	ilog.Info("stopping")
-	uapi.Close()
+	_ = uapi.Close() // stopping anyway
 	h.Close()
 
 	ilog.Info("stopped")

@@ -162,11 +162,11 @@ func (r *InterfaceRepair) Recreate() error {
 		return err
 	}
 	if err := peer.configureLinkLocked(r.Name, LinkConfig{}, r.Want, false); err != nil {
-		t.Close()
+		_ = t.Close() // deletes the unattached TUN
 		return err
 	}
 	if err := peer.swapTUNLocked(t); err != nil {
-		t.Close()
+		_ = t.Close() // deletes the unattached TUN
 		return err
 	}
 	st := peer.LinkStatus()

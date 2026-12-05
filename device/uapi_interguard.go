@@ -309,11 +309,11 @@ func (device *Device) createPeerInterface(peer *Peer, name string, fail func(str
 	// behind: closing the unattached TUN deletes it. A missing VRF is not a
 	// failure: the interface stays down until the VRF exists.
 	if err := peer.configureLinkLocked(full, LinkConfig{}, cfg, false); err != nil {
-		t.Close()
+		_ = t.Close() // deletes the unattached TUN
 		return fail("interface %s: %v", full, err)
 	}
 	if err := peer.attachTUNLocked(t); err != nil { // carrier down from here on
-		t.Close()
+		_ = t.Close() // deletes the unattached TUN
 		return fail("interface %s: %v", full, err)
 	}
 	l.name, l.full = name, full

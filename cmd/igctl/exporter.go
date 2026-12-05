@@ -79,7 +79,7 @@ func runExporter(args []string, e *env) int {
 		<-stop
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		srv.Shutdown(ctx)
+		_ = srv.Shutdown(ctx) // Serve returns then
 	}()
 
 	fmt.Fprintf(e.stderr, "igctl exporter: serving metrics on http://%s/metrics\n", ln.Addr())
@@ -105,7 +105,7 @@ func exporterHandler(names []string) http.Handler {
 			return
 		}
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-		w.Write(b.Bytes())
+		_, _ = w.Write(b.Bytes()) // the scraper went away: nothing to do
 	})
 	mux.HandleFunc("/{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")

@@ -64,11 +64,11 @@ func WriteReloadResult(hubName string, r ReloadResult) error {
 	}
 	defer os.Remove(tmp.Name()) // no-op after the rename
 	if _, err := tmp.WriteString(b.String()); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return err
 	}
 	if err := tmp.Chmod(0o644); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return err
 	}
 	if err := tmp.Close(); err != nil {
@@ -158,7 +158,7 @@ func Reload(hubName string, stdout, stderr io.Writer) int {
 // It fails if the hub is not running, that is if nobody holds the lock.
 func RunningPID(hubName string) (int, error) {
 	path := filepath.Join(RunDir(), hubName+lockFileSuffix)
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- the lock file of a checked hub name in RunDir
 	if errors.Is(err, fs.ErrNotExist) {
 		return 0, fmt.Errorf("hub %s is not running (no %s)", hubName, path)
 	}

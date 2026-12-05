@@ -110,12 +110,12 @@ func parseRunning(get string) (*runningState, error) {
 		if !ok {
 			continue
 		}
-		num := func() uint64 {
-			n, err := strconv.ParseUint(v, 10, 64)
+		// check records the first value that does not parse. Values are
+		// parsed with the size of their field, so conversions never wrap.
+		check := func(err error) {
 			if err != nil && badValue == nil {
 				badValue = fmt.Errorf("get=1: %s=%s: %v", k, v, err)
 			}
-			return n
 		}
 		if k == "public_key" {
 			finish()
@@ -130,7 +130,9 @@ func parseRunning(get string) (*runningState, error) {
 		if cur == nil {
 			switch k {
 			case "fwmark":
-				rs.fwmark = uint32(num())
+				n, err := strconv.ParseUint(v, 10, 32)
+				check(err)
+				rs.fwmark = uint32(n)
 			case "prefix":
 				prefix = v
 			case "overlay_vrf":
@@ -146,21 +148,31 @@ func parseRunning(get string) (*runningState, error) {
 			}
 			copy(cur.psk[:], b)
 		case "persistent_keepalive_interval":
-			cur.keepalive = uint16(num())
+			n, err := strconv.ParseUint(v, 10, 16)
+			check(err)
+			cur.keepalive = uint16(n)
 		case "dead_timeout":
-			cur.deadTimeout = time.Duration(num()) * time.Second
+			n, err := strconv.ParseUint(v, 10, 32)
+			check(err)
+			cur.deadTimeout = time.Duration(n) * time.Second
 		case "last_handshake_time_sec":
-			if secs := num(); secs > 0 {
-				rs.handshakes[key] = time.Unix(int64(secs), 0)
+			secs, err := strconv.ParseInt(v, 10, 64)
+			check(err)
+			if secs > 0 {
+				rs.handshakes[key] = time.Unix(secs, 0)
 			}
 		case "last_handshake_time_nsec":
+			nsec, err := strconv.ParseInt(v, 10, 64)
+			check(err)
 			if t := rs.handshakes[key]; !t.IsZero() {
-				rs.handshakes[key] = time.Unix(t.Unix(), int64(num()))
+				rs.handshakes[key] = time.Unix(t.Unix(), nsec)
 			}
 		case "interface_name":
 			cur.name = strings.TrimPrefix(v, prefix)
 		case "mtu":
-			cur.mtu = int(num())
+			n, err := strconv.ParseUint(v, 10, 16)
+			check(err)
+			cur.mtu = int(n)
 		case "address":
 			p, err := netip.ParsePrefix(v)
 			if err != nil {

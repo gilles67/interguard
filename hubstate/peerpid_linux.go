@@ -22,7 +22,7 @@ func peerPID(c net.Conn) int {
 		return 0
 	}
 	var pid int
-	sc.Control(func(fd uintptr) {
+	_ = sc.Control(func(fd uintptr) { // no PID on failure, as documented
 		if cred, err := unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED); err == nil {
 			pid = int(cred.Pid)
 		}

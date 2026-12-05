@@ -82,7 +82,7 @@ func (l *Logger) write(min Level, label, msg string, kv []any) {
 	line := label + ": " + Format(msg, kv...) + "\n"
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	io.WriteString(l.w, line)
+	_, _ = io.WriteString(l.w, line) // a log line that cannot be written cannot be reported either
 }
 
 // Format renders a message and its key=value pairs, without the level.

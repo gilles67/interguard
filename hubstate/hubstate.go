@@ -174,7 +174,8 @@ func Parse(name string, r io.Reader) (*Hub, error) {
 			case "listen_port":
 				h.ListenPort = int(num())
 			case "fwmark":
-				h.FwMark = uint32(num())
+				fwmark, _ := strconv.ParseUint(value, 10, 32)
+				h.FwMark = uint32(fwmark)
 			case "prefix":
 				h.Prefix, h.InterGuard = value, true
 			case "overlay_vrf":
@@ -259,7 +260,9 @@ func Query(name string) (*Hub, error) {
 		return nil, err
 	}
 	defer c.Close()
-	c.SetDeadline(time.Now().Add(5 * time.Second))
+	if err := c.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return nil, fmt.Errorf("hub %s: %w", name, err)
+	}
 	if _, err := io.WriteString(c, "get=1\n\n"); err != nil {
 		return nil, fmt.Errorf("hub %s: %w", name, err)
 	}

@@ -199,7 +199,7 @@ func writeMetrics(w io.Writer, hubs []hubResult) error {
 func sample(b *bytes.Buffer, name string, labels []string, v float64) {
 	b.WriteString(name)
 	b.WriteByte('{')
-	for i := 0; i < len(labels); i += 2 {
+	for i := 0; i+1 < len(labels); i += 2 {
 		if i > 0 {
 			b.WriteByte(',')
 		}
@@ -256,17 +256,17 @@ func writeFileAtomic(path string, write func(io.Writer) error) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name()) // no-op after the rename
+	defer func() { _ = os.Remove(tmp.Name()) }() // #nosec G703 -- our temporary file, next to --output; no-op after the rename
 	if err := write(tmp); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return err
 	}
 	if err := tmp.Chmod(0o644); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return err
 	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	return os.Rename(tmp.Name(), path) // #nosec G703 -- path is --output, chosen by the user running igctl
 }

@@ -44,19 +44,19 @@ func RunDir() string {
 // Keep the returned file open for as long as the hub runs.
 func Lock(hubName string) (*os.File, error) {
 	dir := RunDir()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o755); err != nil { // #nosec G301 -- /run/interguard holds no secret: locks with PIDs, reload results
 		return nil, err
 	}
 	path := filepath.Join(dir, hubName+lockFileSuffix)
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644) // #nosec G302 G304 -- a PID, readable on purpose; path from a checked hub name
 	if err != nil {
 		return nil, err
 	}
 	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		f.Close()
+		_ = f.Close()
 		if errors.Is(err, unix.EWOULDBLOCK) {
 			msg := fmt.Sprintf(errAlreadyRunning, hubName)
-			if pid, _ := os.ReadFile(path); len(pid) > 0 {
+			if pid, _ := os.ReadFile(path); len(pid) > 0 { // #nosec G304 -- the lock file just opened
 				msg += fmt.Sprintf(" (pid %s)", strings.TrimSpace(string(pid)))
 			}
 			return nil, fmt.Errorf("%s; lock %s", msg, path)

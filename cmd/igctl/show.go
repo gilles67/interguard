@@ -55,7 +55,10 @@ func runShow(args []string, e *env) int {
 			fmt.Fprintln(e.stderr, err)
 			return exitError
 		}
-		e.stdout.Write(b)
+		if _, err := e.stdout.Write(b); err != nil {
+			fmt.Fprintln(e.stderr, err)
+			return exitError
+		}
 		return code
 	}
 	for i, h := range hubs {

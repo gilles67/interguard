@@ -84,7 +84,7 @@ var geteuid = os.Geteuid
 func fileWarnings(cfg *config.Config, confPath string) []string {
 	var out []string
 	check := func(path, what string, isKey bool) {
-		st, err := os.Stat(path)
+		st, err := os.Stat(path) // #nosec G703 -- the config file and the key files it names, read by the administrator's own command
 		if err != nil {
 			return // already read by config.Load; a race is not worth a warning
 		}

@@ -33,7 +33,7 @@ func EnvPath(confPath string) string {
 // the value ignored, and the value optionally in single or double quotes.
 // The last assignment wins.
 func ReadWANVRF(path string) (string, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- HUB.env next to the hub's config file, chosen by the administrator
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
 	}

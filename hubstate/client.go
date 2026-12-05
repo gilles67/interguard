@@ -81,7 +81,9 @@ func Set(name, lines string) error {
 		return err
 	}
 	defer c.Close()
-	c.SetDeadline(time.Now().Add(30 * time.Second))
+	if err := c.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		return fmt.Errorf("hub %s: %w", name, err)
+	}
 	return set(c, name, lines)
 }
 
@@ -95,15 +97,13 @@ func set(c io.ReadWriter, name, lines string) error {
 		if !ok {
 			continue
 		}
-		n, err := strconv.ParseInt(v, 10, 64)
+		// Negative in wireguard-go's replies, positive in others.
+		n, err := strconv.ParseUint(strings.TrimPrefix(v, "-"), 10, 16)
 		if err != nil {
 			return fmt.Errorf("hub %s: invalid UAPI reply errno=%s", name, v)
 		}
 		if n == 0 {
 			return nil
-		}
-		if n < 0 {
-			n = -n
 		}
 		return fmt.Errorf("hub %s refused the change: %v (errno %d)", name, syscall.Errno(n), n)
 	}

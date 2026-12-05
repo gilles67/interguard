@@ -212,7 +212,7 @@ const maxKeyFileSize = 1024
 // Errors never contain the file's content.
 func readKeyFile(path string) (SecretKey, error) {
 	var k SecretKey
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- PrivateKeyFile or PresharedKeyFile of the config file
 	if err != nil {
 		return k, fmt.Errorf("cannot read it: %w", unwrapPath(err))
 	}
