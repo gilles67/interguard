@@ -18,9 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/netip"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -197,22 +195,20 @@ func Parse(name string, r io.Reader) (*Hub, error) {
 
 // Query asks the named hub for its state through its UAPI socket, and finds
 // its process and WAN VRF.
+// Errors name the hub, and the socket when the hub is not running.
 func Query(name string) (*Hub, error) {
-	c, err := net.DialTimeout("unix", ipc.SocketPath(name), 2*time.Second)
+	c, err := dial(name)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("not running (no socket %s)", ipc.SocketPath(name))
-		}
 		return nil, err
 	}
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(5 * time.Second))
 	if _, err := io.WriteString(c, "get=1\n\n"); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("hub %s: %w", name, err)
 	}
 	h, err := Parse(name, c)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("hub %s: %w", name, err)
 	}
 	if pid := peerPID(c); pid > 0 {
 		h.PID = pid

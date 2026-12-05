@@ -8,6 +8,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -36,33 +37,14 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 			names = append(names, a)
 		}
 	}
-	all := len(names) == 0
-	if all {
-		var err error
-		if names, err = hubstate.Names(); err != nil {
-			fmt.Fprintf(stderr, "Unable to list hubs: %v\n", err)
-			return 1
-		}
-	}
-
 	code := 0
-	var hubs []*hubstate.Hub
-	for _, name := range names {
-		h, err := hubstate.Query(name)
-		if err != nil {
-			if !all {
-				fmt.Fprintf(stderr, "%s: %v\n", name, err)
-				code = 1
-			}
-			continue
+	hubs, errs := hubstate.QueryHubs(names)
+	for _, err := range errs {
+		if errors.Is(err, hubstate.ErrNoHub) {
+			fmt.Fprintln(stderr, "No running hub.")
+		} else {
+			fmt.Fprintln(stderr, err)
 		}
-		if all && !h.InterGuard {
-			continue // a standard WireGuard device, not ours
-		}
-		hubs = append(hubs, h)
-	}
-	if all && len(hubs) == 0 {
-		fmt.Fprintln(stderr, "No running hub.")
 		code = 1
 	}
 
