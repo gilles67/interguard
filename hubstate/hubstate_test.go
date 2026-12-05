@@ -63,6 +63,20 @@ func TestParse(t *testing.T) {
 	if h.Peers[0].Link != nil {
 		t.Errorf("peer without interface has a link: %+v", h.Peers[0].Link)
 	}
+	want := Counters{InvalidMAC1: 1234, RateLimited: 56, CookieReplies: 78, UnderLoad: 12345 * time.Millisecond}
+	if h.Counters == nil || *h.Counters != want {
+		t.Errorf("counters: %+v, want %+v", h.Counters, want)
+	}
+	for i, want := range []PeerCounters{{HandshakeTimeouts: 2}, {17, 3, 4}, {0, 5, 4}} {
+		if c := h.Peers[i].Counters; c == nil || *c != want {
+			t.Errorf("peer %d counters: %+v, want %+v", i, c, want)
+		}
+	}
+	// A hub before 0.2.0 reports no counters.
+	old, err := Parse("old", strings.NewReader("listen_port=1\npublic_key=00\nerrno=0\n\n"))
+	if err != nil || old.Counters != nil || old.Peers[0].Counters != nil {
+		t.Errorf("no counters: %+v, %v", old, err)
+	}
 	if dump := fmt.Sprintf("%+v %+v %+v %+v", *h, h.Peers, *h.Peers[1].Link, *h.Peers[2].Link); containsSecret(dump) != "" {
 		t.Errorf("parsed state holds %s", containsSecret(dump))
 	}

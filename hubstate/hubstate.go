@@ -42,7 +42,24 @@ type Hub struct {
 	// InterGuard is true for an InterGuard hub, false for a standard
 	// WireGuard device answering on the same socket directory.
 	InterGuard bool
-	Peers      []Peer // sorted by interface name, then public key
+	Counters   *Counters // nil: not reported (a hub before 0.2.0)
+	Peers      []Peer    // sorted by interface name, then public key
+}
+
+// Counters are the monitoring counters of a hub, since it started.
+type Counters struct {
+	InvalidMAC1   uint64        // handshake messages dropped for an invalid mac1
+	RateLimited   uint64        // handshake messages refused by the rate limiter
+	CookieReplies uint64        // cookie replies sent
+	UnderLoad     time.Duration // total time under load
+	UnderLoadNow  bool
+}
+
+// PeerCounters are the monitoring counters of a peer, since it was added.
+type PeerCounters struct {
+	HandshakeTimeouts uint64 // initiations without answer
+	CarrierUps        uint64 // only for a peer with its own interface
+	CarrierDowns      uint64
 }
 
 // Peer is the state of one peer of a hub.
@@ -57,7 +74,8 @@ type Peer struct {
 	PersistentKeepalive int    // seconds, 0: off
 	Carrier             string // "up", "down"; "": not reported
 	CarrierReason       string
-	Link                *Link // nil: not reported (interface not set through UAPI)
+	Link                *Link         // nil: not reported (interface not set through UAPI)
+	Counters            *PeerCounters // nil: not reported
 }
 
 // Link is the configuration of a peer's interface.
@@ -87,6 +105,22 @@ func Parse(name string, r io.Reader) (*Hub, error) {
 			p.Link = &Link{}
 		}
 		return p.Link
+	}
+	counters := func() *Counters {
+		if h.Counters == nil {
+			h.Counters = &Counters{}
+		}
+		return h.Counters
+	}
+	peerCounters := func() *PeerCounters {
+		if p.Counters == nil {
+			p.Counters = &PeerCounters{}
+		}
+		return p.Counters
+	}
+	unsigned := func(value string) uint64 {
+		n, _ := strconv.ParseUint(value, 10, 64)
+		return n
 	}
 	sc := bufio.NewScanner(r)
 	for sc.Scan() {
@@ -143,6 +177,17 @@ func Parse(name string, r io.Reader) (*Hub, error) {
 				h.Prefix, h.InterGuard = value, true
 			case "overlay_vrf":
 				h.OverlayVRF, h.InterGuard = value, true
+			case "invalid_mac1_packets":
+				counters().InvalidMAC1 = unsigned(value)
+			case "rate_limited_handshakes":
+				counters().RateLimited = unsigned(value)
+			case "cookie_replies_sent":
+				counters().CookieReplies = unsigned(value)
+			case "under_load_seconds":
+				secs, _ := strconv.ParseFloat(value, 64)
+				counters().UnderLoad = time.Duration(secs * float64(time.Second))
+			case "under_load":
+				counters().UnderLoadNow = value == "true"
 			}
 			continue
 		}
@@ -185,6 +230,12 @@ func Parse(name string, r io.Reader) (*Hub, error) {
 			link().VRFInherited = value == "true"
 		case "dead_timeout":
 			link().DeadTimeout = time.Duration(num()) * time.Second
+		case "handshake_timeouts":
+			peerCounters().HandshakeTimeouts = unsigned(value)
+		case "carrier_up_changes":
+			peerCounters().CarrierUps = unsigned(value)
+		case "carrier_down_changes":
+			peerCounters().CarrierDowns = unsigned(value)
 		}
 	}
 	if err := sc.Err(); err != nil {
