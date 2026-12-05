@@ -1,8 +1,8 @@
 # Roadmap to 1.0.0
 
 InterGuard 0.1.0 works: a hub with one interface per peer, carrier following the tunnel,
-one hub per WAN VRF, packages and a BGP/BFD failover bench. This document plans the way to a
-stable **1.0.0**.
+one hub per WAN VRF, packages and a BGP/BFD failover bench. 0.2.0 added live changes,
+`igctl` and metrics. This document plans the way to a stable **1.0.0**.
 
 ## What 1.0.0 means
 
@@ -20,7 +20,11 @@ So 1.0.0 comes once everything that could still change these interfaces is done.
 The rules that already hold stay in force: wire protocol and cryptography unchanged,
 compatible with any standard WireGuard peer, Linux only (kernel 5.0 or newer).
 
-## 0.2.0: live changes and control (`igctl`)
+## 0.2.0: live changes and control (`igctl`): done
+
+**Done** in 0.2.0, see `CHANGELOG.md`. Every item below is in the code, the tests and the
+docs, with three differences, marked *(0.2.0: ...)* where they apply; the parts left out
+moved to 0.3.0.
 
 Goal: run a hub in production without restarting it to change a site, inspect it and
 generate keys without any other tool, and monitor it.
@@ -86,11 +90,15 @@ Mesh:
   routers for full multi-WAN coverage, or W when only same-WAN pairs are wanted; interface
   names that encode the remote site and its WAN within 15 characters (`w1-paris-w2`); no
   NAT traversal, at least one end of each tunnel needs a reachable `Endpoint`; BGP
-  unnumbered on IPv6 link-local rather than one /31 per tunnel; `PersistentKeepalive` on
+  unnumbered on IPv6 link-local rather than one /31 per tunnel *(0.2.0: tested between two
+  hubs and documented as an alternative; the example keeps one /31 per tunnel, and
+  unnumbered in the full mesh moves to 0.3.0)*; `PersistentKeepalive` on
   both ends; IP forwarding for transit through a third router; no strict `rp_filter` with
   ECMP over several WANs.
 - `examples/mesh/`: three routers with two WANs each, hub configs, `HUB.env` and FRR
-  configs, taken from the three-router mesh being tested on real routers.
+  configs, taken from the three-router mesh being tested on real routers *(0.2.0:
+  synthetic, built from a plan by `examples/mesh/gen.sh`, with systemd-networkd and sysctl
+  files; checked against the real mesh in 0.3.0)*.
 - Generating mesh configs from an inventory is left to a separate project.
 
 Observability:
@@ -101,7 +109,9 @@ Observability:
   The hub exposes counters through UAPI `get=1`; `igctl metrics [HUB...]` prints them in
   the Prometheus text format (for the node_exporter textfile collector), and
   `igctl exporter --listen ADDR` serves them over HTTP for all hubs, run as its own
-  systemd unit (`interguard-exporter.service`) in the management VRF. Metrics: per peer
+  systemd unit (`interguard-exporter.service`) in the management VRF *(0.2.0: `MGMT_VRF`
+  starts it with `ip vrf exec`; that path is not tested yet, since `ip vrf exec` needs real
+  root: 0.3.0, with the root tests in CI)*. Metrics: per peer
   bytes, last handshake, carrier state and number of carrier changes, handshake failures;
   per hub, invalid packets dropped, handshakes refused by the rate limiter, time spent in
   "under load" (cookie) mode, so attacks on the UDP port are alerted on rather than banned.
@@ -138,7 +148,13 @@ Goal: the hub survives whatever happens around it, and we know it from tests.
   bring down the carrier of established peers.
 - `mesh` scenario in the BGP bench (`tests/bgp/`): three InterGuard routers with two WANs
   each, BGP and BFD on every tunnel; checks the failover when one WAN of a router goes
-  down, and the transit through the third router when a direct tunnel goes down.
+  down, and the transit through the third router when a direct tunnel goes down. It loads
+  `examples/mesh/` as it is (hubs renamed `paris-wan1` and so on, since the six hubs of the
+  bench share one socket and lock directory).
+- From 0.2.0: BGP unnumbered in the full mesh (peer-groups on interfaces), as a variant of
+  the `mesh` scenario, then in `examples/mesh/` if it holds; `examples/mesh/` compared with
+  the real three-router mesh; the exporter started with `MGMT_VRF` (`ip vrf exec`) in the
+  root tests.
 - Root tests (`tests/hub-netns.sh`, integration tag, BGP bench) run automatically in CI,
   not only by hand.
 
