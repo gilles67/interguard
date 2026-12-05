@@ -50,3 +50,17 @@ func TestLockHub(t *testing.T) {
 		t.Errorf("after release: %v", err)
 	}
 }
+
+func TestKnownNames(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(EnvRunDir, dir)
+	if names, err := KnownNames(); err != nil || len(names) != 0 {
+		t.Fatalf("empty dir: %v, %v", names, err)
+	}
+	for _, f := range []string{"wan2.lock", "wan1.lock", "wan1.reload", "other"} {
+		os.WriteFile(filepath.Join(dir, f), nil, 0o644)
+	}
+	if names, _ := KnownNames(); strings.Join(names, ",") != "wan1,wan2" {
+		t.Errorf("names %v", names)
+	}
+}

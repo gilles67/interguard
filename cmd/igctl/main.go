@@ -56,6 +56,8 @@ func init() {
 		{"show", "show [--json] [HUB...]", showHelp, runShow},
 		{"peer", "peer add|set|remove HUB ...", peerHelp, runPeer},
 		{"reload", "reload HUB", reloadHelp, runReload},
+		{"metrics", "metrics [--output FILE] [HUB...]", metricsHelp, runMetrics},
+		{"exporter", "exporter [--listen ADDR:PORT] [HUB...]", exporterHelp, runExporter},
 		{"version", "version", "Prints the version of igctl.\n", runVersion},
 		{"help", "help [COMMAND]", "Prints the help of igctl, or of one command.\n", runHelp},
 	}

@@ -98,3 +98,21 @@ func CheckName(hubName string) error {
 	}
 	return nil
 }
+
+// KnownNames lists the hubs that have a lock file in RunDir, sorted: those
+// running now and those that ran since boot (a stopped hub leaves its lock
+// file, unlocked).
+func KnownNames() ([]string, error) {
+	paths, err := filepath.Glob(filepath.Join(RunDir(), "*"+lockFileSuffix))
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, p := range paths {
+		name := strings.TrimSuffix(filepath.Base(p), lockFileSuffix)
+		if CheckName(name) == nil {
+			names = append(names, name)
+		}
+	}
+	return names, nil
+}
