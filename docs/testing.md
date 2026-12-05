@@ -10,7 +10,7 @@ InterGuard has several levels of tests, from the cheapest to the most complete.
 | Tunnels in network namespaces (incl. live reload, `igctl peer` and the metrics exporter) | `tests/hub-netns.sh` | Go, wg, user namespaces, socat or python3 (UAPI socket), curl or python3 (exporter); nft optional (anti-spoofing recipe); the host-name endpoint checks run only as a normal user (they need the script's own mount namespace) |
 | BGP bench with FRR | `tests/bgp/run.sh` | Go, wg, FRR, user namespaces |
 | Lint | `make lint` | Go, staticcheck |
-| Package install | `make package && tests/package/install-deb.sh` | goreleaser, podman or docker |
+| Package install and upgrade | `make package && tests/package/install-deb.sh`, `tests/package/upgrade-deb.sh OLD.deb` | goreleaser, podman or docker |
 
 None of the test scripts needs `sudo` when user namespaces are enabled (the default on Debian): the
 scripts re-execute themselves in a user namespace in which they are root, so nothing on the
@@ -258,6 +258,20 @@ administrator sees:
 
 `IMAGE=debian:bookworm-slim tests/package/install-deb.sh` tries another release.
 
+`tests/package/upgrade-deb.sh OLD.deb [NEW.deb]` checks an upgrade the way the CHANGELOG
+describes it: it installs the old package, starts a hub with a config in the old format,
+upgrades, and checks that the running hub is left alone and listed, that systemd sees the
+new unit, and that after a restart the hub runs the new binary, answers `igctl show` and
+applies `systemctl reload`. Build the new package with the version it will have, so that it
+sorts above the old one; for the old one, use the release's .deb or build it from its tag:
+
+```sh
+make package VERSION=0.2.0
+git worktree add --detach /tmp/ig-v0.1.0 v0.1.0 && make -C /tmp/ig-v0.1.0 package
+tests/package/upgrade-deb.sh /tmp/ig-v0.1.0/dist/interguard_*_amd64.deb
+git worktree remove /tmp/ig-v0.1.0
+```
+
 ## Continuous integration
 
 GitHub Actions, in `.github/workflows/`:
@@ -274,7 +288,9 @@ and a few minutes.
 ### Making a release
 
 1. Move the `[Unreleased]` entries of `CHANGELOG.md` into a new section
-   `## [X.Y.Z] - YYYY-MM-DD`, update the links at the bottom, and commit.
+   `## [X.Y.Z] - YYYY-MM-DD` with the release date, update the links at the bottom, and
+   commit. Before tagging, run the root tests (or the `tests.yml` workflow), the package
+   install test and the upgrade test from the previous version (above).
 2. Tag and push the tag (only that tag: `git push --tags` would also push the tags
    inherited from wireguard-go):
 
