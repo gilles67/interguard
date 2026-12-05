@@ -84,7 +84,14 @@ Landed so far:
   Actions in `.github/workflows/` (`ci.yml`, `release.yml` with draft releases, manual
   `tests.yml` for root tests), `tests/package/install-deb.sh`.
 
-Not done yet: `igctl`, live reload. Next steps up to 1.0.0 are in
+- Live reload (`hub/reload.go`, `reload.go`): SIGHUP reloads the config file;
+  `planReload` (pure: old config, new config, running state from `get=1`) gives ordered
+  actions (removals, hub settings, changes, additions), each applied as one `set=1`.
+  Endpoints are compared file to file, everything else running state to file, so live
+  UAPI changes are reverted. `interguard reload HUB` signals the PID of the lock file and
+  waits for `/run/interguard/HUB.reload`; the unit's `ExecReload` runs it.
+
+Not done yet: `igctl`. Next steps up to 1.0.0 are in
 [`docs/roadmap.md`](docs/roadmap.md).
 
 To pull upstream fixes: `git fetch upstream && git merge upstream/master`, then rewrite any

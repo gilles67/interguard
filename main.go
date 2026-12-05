@@ -41,6 +41,7 @@ const (
 func printUsage() {
 	fmt.Printf("Usage: %s [-f/--foreground] HUB-NAME\n", os.Args[0])
 	fmt.Printf("       %s check CONFIG-FILE\n", os.Args[0])
+	fmt.Printf("       %s reload HUB-NAME\n", os.Args[0])
 	fmt.Printf("       %s status [HUB-NAME...]\n", os.Args[0])
 	fmt.Printf("       %s version\n", os.Args[0])
 	fmt.Printf("\nHUB-NAME reads %s, the UAPI socket is named after it.\n", configPath("HUB-NAME"))
@@ -55,6 +56,13 @@ func configPath(hubName string) string {
 	return filepath.Join(dir, hubName+configFileSuffix)
 }
 
+func checkHubName(hubName string) error {
+	if hubName == "" || len(hubName) > maxHubNameLen || strings.ContainsAny(hubName, hubNameUnsupported) {
+		return fmt.Errorf("invalid hub name %q: use a short name such as wan1", hubName)
+	}
+	return nil
+}
+
 func main() {
 	if len(os.Args) == 2 && (os.Args[1] == "version" || os.Args[1] == "--version") {
 		printVersion(os.Stdout)
@@ -63,6 +71,10 @@ func main() {
 
 	if len(os.Args) >= 2 && os.Args[1] == "check" {
 		os.Exit(runCheck(os.Args[2:], os.Stdout, os.Stderr))
+	}
+
+	if len(os.Args) >= 2 && os.Args[1] == "reload" {
+		os.Exit(runReload(os.Args[2:], os.Stdout, os.Stderr))
 	}
 
 	if len(os.Args) >= 2 && os.Args[1] == "status" {
@@ -95,8 +107,8 @@ func main() {
 		hubName = os.Args[1]
 	}
 
-	if hubName == "" || len(hubName) > maxHubNameLen || strings.ContainsAny(hubName, hubNameUnsupported) {
-		fmt.Fprintf(os.Stderr, "Invalid hub name %q: use a short name such as wan1\n", hubName)
+	if err := checkHubName(hubName); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(ExitSetupFailed)
 	}
 
@@ -186,6 +198,12 @@ func main() {
 	}
 	defer lock.Close()
 
+	// SIGHUP reloads the config file. Catch it from now on: its default
+	// action would kill the hub. A signal received during startup is kept
+	// and handled once the hub runs.
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, unix.SIGHUP)
+
 	logger := device.NewLogger(
 		logLevel,
 		fmt.Sprintf("(%s) ", hubName),
@@ -199,7 +217,7 @@ func main() {
 		infof = log.New(os.Stdout, fmt.Sprintf("INFO: (%s) ", hubName), log.Ldate|log.Ltime).Printf
 	}
 
-	h, err := hub.Start(cfg, hub.Options{Logger: logger, Infof: infof})
+	h, err := hub.Start(cfg, hub.Options{Name: hubName, Logger: logger, Infof: infof})
 	if err != nil {
 		logger.Errorf("Failed to start hub: %v", err)
 		os.Exit(ExitSetupFailed)
@@ -243,6 +261,14 @@ func main() {
 	}()
 
 	logger.Verbosef("UAPI listener started")
+
+	// One reload at a time: signals received during a reload are merged
+	// into one more reload (the channel holds one).
+	go func() {
+		for range hup {
+			reloadHub(h, hubName, path, logger, infof)
+		}
+	}()
 
 	// wait for program to terminate
 

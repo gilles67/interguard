@@ -9,6 +9,15 @@ All notable changes to InterGuard are listed here. The format follows
 
 ### Added
 
+- **Live reload**: `systemctl reload interguard@HUB` (or `interguard reload HUB`, or SIGHUP)
+  reads the config file again and applies only the differences: peers added, removed or
+  changed (endpoint, keys, keepalive, dead timeout, MTU, addresses, VRF), `OverlayVRF`,
+  `FwMark`. Peers that did not change keep their interface, session and carrier, so the
+  BGP sessions of the other sites stay up. An invalid file, or a change of `PrivateKey`,
+  `ListenPort` or `Prefix` (which need a restart), fails the reload and changes nothing.
+  Settings changed live through UAPI are brought back to the file. Each reload logs its
+  changes and a summary, and writes its result to `/run/interguard/HUB.reload`. The
+  systemd unit gains `ExecReload`.
 - **UAPI `set=1` extension keys**, applied live without recreating the interface, so the
   peer keeps its session, carrier and BGP session: device keys `prefix` and `overlay_vrf`
   (moves every interface that inherits it), peer keys `interface_name` (creates the
@@ -27,6 +36,13 @@ All notable changes to InterGuard are listed here. The format follows
   key file can be read or written by group or others, is not owned by root (when checked as
   root), or when a key file is outside `/etc/interguard/`. Warnings never make `check`
   fail. The examples and `hub.conf.example` now use `PrivateKeyFile` and `OverlayVRF`.
+
+### Changed
+
+- A change of the config file no longer needs a restart: use `systemctl reload` (see
+  `docs/operations.md`, "Changing the configuration"). The packages run
+  `systemctl daemon-reload` so that systemd sees the unit's new `ExecReload`; after
+  installing from the tarball, run it yourself.
 
 ### Removed
 

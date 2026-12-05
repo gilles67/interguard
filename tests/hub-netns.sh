@@ -338,6 +338,54 @@ else
 	echo "SKIP: nftables anti-spoofing recipe (nft not found)"
 fi
 
+# Live reload: change only b in the config file. a keeps its interface,
+# session (same handshake), carrier and traffic.
+conf=$tmp/conf/$hub.conf
+cp "$conf" "$tmp/conf.orig"
+a_hs=$(wg show "$hub" latest-handshakes | awk -v k="$(cat "$tmp/a.pub")" '$1 == k { print $2 }')
+a_index=$(nh cat /sys/class/net/t-a/ifindex)
+a_carrier_logs=$(grep -c "t-a: carrier" "$tmp/hub.log")
+reload() { "$interguard" reload "$hub" >"$tmp/reload.out" 2>&1; }
+
+sed -i 's|^Address = 192.168.20.1/30, fe80::1/64|Address = 192.168.21.1/30, fe80::1/64|' "$conf"
+check "reload: b's address" reload
+check "reload: summary" grep -qx "hub $hub reloaded: 1 changed; 1 peer untouched" "$tmp/reload.out"
+check "reload: change logged" grep -q "reload: t-b: changed Address" "$tmp/hub.log"
+nb ip addr add 192.168.21.2/30 dev wgb
+check "reload: hub -> b on the new address" nh $ping4 -I vrf-core 192.168.21.2
+
+sed -i 's|^Address = 192.168.21.1/30, fe80::1/64|&\nMTU = 1380|' "$conf"
+check "reload: b's MTU" reload
+check "t-b has MTU 1380" sh -c "ip -n $nsh link show t-b | grep -q 'mtu 1380'"
+
+# Remove b (the last [Peer]) from the file, then add it back.
+awk '/^\[Peer\]/ { n++ } n < 2' "$tmp/conf.orig" >"$conf"
+check "reload: b removed" reload
+check "reload: t-b deleted" wait_for eval '! link_exists t-b'
+cp "$tmp/conf.orig" "$conf"
+check "reload: b added back" reload
+check "reload: t-b gets carrier again" wait_for has_carrier t-b
+check "reload: hub -> b again" nh $ping4 -I vrf-core 192.168.20.2
+
+# Invalid file: nothing changes.
+sed -i 's|^ListenPort = 51820|&\nPrefix = again|' "$conf"
+check_not "reload: invalid file fails" reload
+check "reload: error names the file and line" grep -q "$hub.conf:5: Prefix is set twice" "$tmp/reload.out"
+check "reload: failure logged" grep -q "Reload failed: the hub keeps running" "$tmp/hub.log"
+check "reload: t-b untouched after the failure" has_carrier t-b
+
+# ListenPort needs a restart.
+sed -i 's|^ListenPort = 51820|ListenPort = 51821|; /^Prefix = again/d' "$conf"
+check_not "reload: ListenPort change fails" reload
+check "reload: restart message" grep -q "ListenPort changed: restart the hub (systemctl restart interguard@$hub)" "$tmp/reload.out"
+cp "$tmp/conf.orig" "$conf"
+check "reload: unchanged file, no change" sh -c "'$interguard' reload $hub | grep -q 'no change (2 peers untouched)'"
+
+check "reload: a kept its handshake" test "$(wg show "$hub" latest-handshakes | awk -v k="$(cat "$tmp/a.pub")" '$1 == k { print $2 }')" = "$a_hs"
+check "reload: t-a never recreated" test "$(nh cat /sys/class/net/t-a/ifindex)" = "$a_index"
+check "reload: no carrier change on t-a" test "$(grep -c "t-a: carrier" "$tmp/hub.log")" = "$a_carrier_logs"
+check "reload: a still answers" nh $ping4 192.168.10.2
+
 # Removing a peer deletes its interface only.
 wg set "$hub" peer "$(cat "$tmp/a.pub")" remove
 check "removing peer a deletes t-a" wait_for eval '! link_exists t-a'

@@ -145,7 +145,8 @@ config file:
 ```sh
 systemctl enable --now interguard@wan1     # start now and at every boot
 systemctl status interguard@wan1
-systemctl restart interguard@wan1          # after changing wan1.conf or wan1.env
+systemctl reload interguard@wan1           # after changing wan1.conf, see below
+systemctl restart interguard@wan1          # after changing wan1.env, or PrivateKey, ListenPort, Prefix
 systemctl stop interguard@wan1             # removes its interfaces
 systemctl disable interguard@wan1          # no longer at boot
 ```
@@ -154,9 +155,72 @@ Before starting, systemd runs `interguard check`, so a broken config stops the s
 an error in the journal instead of a half-configured hub. A hub that crashes is restarted
 after 2 seconds. Stopping a hub removes its interfaces, so the routes through them go away.
 
-A config change needs a restart: the hub reads its file only when it starts. On a
-multi-WAN router, restart one hub at a time and wait for its BGP sessions to come back
-before the next. The other WAN carries the traffic in the meantime.
+When a restart is needed, on a multi-WAN router, restart one hub at a time and wait for its
+BGP sessions to come back before the next. The other WAN carries the traffic in the
+meantime.
+
+## Changing the configuration
+
+Most changes apply live, without a restart: the other sites keep their interface, tunnel
+and BGP session.
+
+1. Edit the file: `editor /etc/interguard/wan1.conf`.
+2. Check it: `interguard check /etc/interguard/wan1.conf`.
+3. Reload: `systemctl reload interguard@wan1` (or `interguard reload wan1`).
+
+```
+$ systemctl reload interguard@wan1
+$ journalctl -u interguard@wan1 -n 5
+INFO: (wan1) ... reload: reading /etc/interguard/wan1.conf
+INFO: (wan1) ... reload: w1-lyon: changed Address, MTU
+INFO: (wan1) ... reload: w1-nice: added
+INFO: (wan1) ... reload: done: 1 added, 1 changed; 4 peers untouched
+```
+
+The hub compares the new file with the one it runs and changes only what differs:
+
+| Change in the file | What happens |
+| --- | --- |
+| a `[Peer]` added | its interface is created |
+| a `[Peer]` removed | its interface is deleted |
+| `Endpoint`, `PresharedKey`, `PersistentKeepalive`, `DeadTimeout` | set on the peer, the session and carrier stay |
+| `MTU`, `Address`, `VRF` | set on the running interface, without recreating it |
+| `Interface` of a peer | the interface is recreated (the peer is removed and added again) |
+| `PublicKey` of a peer | the old peer and its interface go, the new peer gets a new interface |
+| `OverlayVRF` | the interfaces that inherit it move to the new VRF |
+| `FwMark` | set live |
+| `PrivateKey`, `PrivateKeyFile` content, `ListenPort`, `Prefix` | **restart needed**: the reload fails and changes nothing |
+| `wan1.env` (`WAN_VRF`) | **restart needed**: it is not part of the reload |
+
+Moving an interface to another VRF, or changing its addresses, restarts the BGP session
+over it, as on any router; the other interfaces are not touched.
+
+`systemctl reload` waits for the result (up to 30 s) and fails if the reload failed; the
+reason is in the journal and in `/run/interguard/wan1.reload`. A reload fails and **changes
+nothing** when:
+
+- the file is invalid (the same messages as `interguard check`);
+- a setting that needs a restart changed:
+
+  ```
+  hub wan1: reload failed, the hub keeps running:
+    ListenPort changed: restart the hub (systemctl restart interguard@wan1)
+  ```
+
+- a VRF it uses does not exist, or an interface name it creates is taken.
+
+If applying fails halfway (the kernel refuses an address, for example), the reload fails
+and the journal lists each step as applied, failed or not applied. Fix the file and reload
+again: the next reload compares with what runs, so it only does what is still missing.
+
+The file always wins. A setting changed live through UAPI (or later `igctl`) and not in the
+file is brought back to the file at the next reload, and the journal says so
+(`restored MTU (changed outside the config file)`). One exception: an `Endpoint` is only
+changed when its line changed in the file, since a peer that roams has a new endpoint
+without anything being wrong. A removed `Endpoint` line cannot be undone live: the hub keeps
+the last endpoint until a restart.
+
+Reloads never overlap: a reload requested during another one runs right after it.
 
 ## Logs
 

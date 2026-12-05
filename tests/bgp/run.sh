@@ -17,7 +17,9 @@
 #   b. site1 reaches site2's loopback through the hub;
 #   c. after killing site1's wireguard-go: ig-site1 loses carrier, BFD then
 #      BGP go down and site1's route disappears, each within its expected delay;
-#   d. after restarting it: everything comes back.
+#   d. after restarting it: everything comes back;
+#   e. reloading the hub with site1 changed (MTU) keeps site2's BGP session
+#      up, without a flap, and site1's too.
 #
 # --shell builds the bench and opens a shell in it instead of running the
 # checks; the bench is torn down when the shell exits.
@@ -213,6 +215,28 @@ run_scenario() {
 	within route_back_hub 60 "192.168.1.0/24 back on the hub"
 	within route_back_site2 60 "192.168.1.0/24 back on site2"
 	check "ping site1 -> site2 again" wait_until 10 ping_sites
+
+	echo "e. hub reloaded with site1 changed (MTU 1400)"
+	local before1 before2
+	wait_until 30 eval 'bgp_up "$PEER1" && bgp_up "$PEER2"' >/dev/null
+	before1=$(bgp_flaps hub "$PEER1" "$VRF")
+	before2=$(bgp_flaps hub "$PEER2" "$VRF")
+	start=$(now)
+	sed -i '0,/^Interface = site1$/s//&\nMTU = 1400/' "$STATE/interguard/hub.conf"
+	check "interguard reload hub: 1 changed" eval '"$INTERGUARD" reload hub | grep -q "reloaded: 1 changed; 1 peer untouched"'
+	check "ig-site1 has MTU 1400" eval 'ip -n hub link show ig-site1 | grep -q "mtu 1400"'
+	sleep 3 # BFD would take a session down within 1 s
+	# No flap: same counts of established and dropped sessions, and up for
+	# longer than the time since the reload.
+	no_flap() { # no_flap PEER BEFORE
+		local up_ms
+		up_ms=$(bgp_uptime_ms hub "$1" "$VRF")
+		[[ -n $2 && $(bgp_flaps hub "$1" "$VRF") == "$2" && -n $up_ms ]] &&
+			awk -v u="$up_ms" -v s="$(since "$start")" 'BEGIN { exit !(u / 1000 > s) }' && bgp_up "$1"
+	}
+	check "hub <-> site2 did not flap (established/dropped: $before2)" no_flap "$PEER2" "$before2"
+	check "hub <-> site1 did not flap either (MTU only)" no_flap "$PEER1" "$before1"
+	check "ping site1 -> site2 after the reload" ping_sites
 
 	"$here/teardown.sh"
 }

@@ -6,6 +6,7 @@
 #                             missing: the default VRF.
 #
 # systemctl enable --now interguard@wan1
+# systemctl reload interguard@wan1    applies a changed wan1.conf live
 
 [Unit]
 Description=InterGuard hub %i
@@ -29,6 +30,11 @@ ExecStart=/bin/sh -c 'exec $${WAN_VRF:+ip vrf exec $$WAN_VRF} /usr/bin/interguar
 # Stopping sends SIGTERM: the hub closes and deletes its interfaces. The
 # kernel deletes them as well if the process dies, since they are not
 # persistent TUNs, so a crash leaves nothing behind.
+# Reload the config file live (SIGHUP), and wait for the result, so that a
+# failed reload fails `systemctl reload` and shows in the journal. Settings
+# that need a restart (PrivateKey, ListenPort, Prefix) make it fail.
+ExecReload=/usr/bin/interguard reload %i
+
 TimeoutStopSec=10
 Restart=on-failure
 RestartSec=2

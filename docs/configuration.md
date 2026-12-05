@@ -94,6 +94,14 @@ and brings it up. The UAPI socket is named `HUB-NAME`, so `wg show wan1` lists t
 peers, endpoints and handshakes. Stopping the daemon (SIGTERM) deletes its interfaces; so
 does removing a peer with `wg set wan1 peer KEY remove`. Use `-f` to stay in the foreground.
 
+SIGHUP makes the daemon read its file again and apply only the differences, live:
+`interguard reload HUB-NAME` sends it and waits for the result, which the daemon also
+writes to `/run/interguard/HUB-NAME.reload`; `systemctl reload interguard@HUB-NAME` runs
+that command. `PrivateKey` (or the content of `PrivateKeyFile`), `ListenPort` and `Prefix`
+cannot change this way: the reload fails, changes nothing and asks for a restart. What a
+reload does for each kind of change is in
+[operations.md, "Changing the configuration"](operations.md#changing-the-configuration).
+
 Each hub holds `/run/interguard/HUB-NAME.lock` while it runs (`INTERGUARD_RUN_DIR` changes
 the directory): starting the same hub twice fails with a clear message. A hub also refuses
 to start if one of its interface names already exists. To run hubs with systemd,

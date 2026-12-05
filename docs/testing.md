@@ -7,7 +7,7 @@ InterGuard has several levels of tests, from the cheapest to the most complete.
 | Unit tests | `go test ./...` | Go |
 | Race detector | `go test -race ./...` | Go, gcc |
 | Kernel integration (TUN, netlink, carrier) | `unshare -Urn go test -tags integration ./hub ./tun` | Go, user namespaces |
-| Tunnels in network namespaces | `tests/hub-netns.sh` | Go, wg, user namespaces, socat or python3 (UAPI socket); nft optional (anti-spoofing recipe) |
+| Tunnels in network namespaces (incl. live reload) | `tests/hub-netns.sh` | Go, wg, user namespaces, socat or python3 (UAPI socket); nft optional (anti-spoofing recipe) |
 | BGP bench with FRR | `tests/bgp/run.sh` | Go, wg, FRR, user namespaces |
 | Lint | `make lint` | Go, staticcheck |
 | Package install | `make package && tests/package/install-deb.sh` | goreleaser, podman or docker |
@@ -130,6 +130,10 @@ For each scenario:
   affected.
 - **d.** site1's wireguard-go is restarted: carrier (<= 5 s), BFD, BGP, routes (<= 60 s)
   and the ping come back.
+- **e.** The hub's file is changed for site1 only (`MTU = 1400`) and the hub reloaded with
+  `interguard reload hub`: the new MTU is set, and neither BGP session flaps (FRR's counts
+  of established and dropped sessions do not change, and both have been up for longer than
+  the time since the reload).
 
 For `multiwan`, run.sh checks:
 

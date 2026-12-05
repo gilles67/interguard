@@ -134,6 +134,17 @@ bgp_state() { # bgp_state NS PEER [VRF]: Established, Active, Connect...
 	vty "$1" "show bgp $(vrf_args "${3:-}") neighbors $2 json" 2>/dev/null | json "j['$2']['bgpState']"
 }
 
+# bgp_flaps NS PEER [VRF]: how many times the session was established and
+# dropped, e.g. "1 0"; changes if the session flaps.
+bgp_flaps() {
+	vty "$1" "show bgp $(vrf_args "${3:-}") neighbors $2 json" 2>/dev/null |
+		json "'%s %s' % (j['$2']['connectionsEstablished'], j['$2']['connectionsDropped'])"
+}
+
+bgp_uptime_ms() { # bgp_uptime_ms NS PEER [VRF]: how long the session has been up
+	vty "$1" "show bgp $(vrf_args "${3:-}") neighbors $2 json" 2>/dev/null | json "j['$2']['bgpTimerUpMsec']"
+}
+
 bfd_state() { # bfd_state NS PEER [VRF]: up, down, init... or nothing
 	vty "$1" "show bfd $(vrf_args "${3:-}") peer $2 json" 2>/dev/null | json "j['status']"
 }
