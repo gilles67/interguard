@@ -10,8 +10,11 @@
 #     192.168.10.2/30, fe80::2/64              192.168.20.2/30, fe80::2/64
 #           | veth 10.0.1.0/24                       | veth 10.0.2.0/24
 #           +--------- ns hub: interguard -----------+
-#               t-a: 192.168.10.1/30, fe80::1/64
-#               t-b: 192.168.20.1/30, fe80::1/64, in VRF vrf-core
+#               t-a: 192.168.10.1/30, fe80::1/64, VRF = off, preshared key
+#               t-b: 192.168.20.1/30, fe80::1/64, in vrf-core (from OverlayVRF)
+#
+# The hub reads its private key and a's preshared key from files
+# (PrivateKeyFile, PresharedKeyFile).
 #
 # Both tunnels use the same link-local addresses: only per-peer interfaces
 # make that possible.
@@ -148,18 +151,22 @@ for k in hub a b; do
 	wg genkey >"$tmp/$k.key"
 	wg pubkey <"$tmp/$k.key" >"$tmp/$k.pub"
 done
+wg genpsk >"$tmp/a.psk"
 
 # --- InterGuard hub -------------------------------------------------------------
 
 mkdir "$tmp/conf"
 cat >"$tmp/conf/$hub.conf" <<EOF
 [Hub]
-PrivateKey = $(cat "$tmp/hub.key")
+PrivateKeyFile = ../hub.key
 ListenPort = 51820
 Prefix = t-
+OverlayVRF = vrf-core
 
 [Peer]
 PublicKey = $(cat "$tmp/a.pub")
+PresharedKeyFile = $tmp/a.psk
+VRF = off
 Endpoint = 10.0.1.2:51820
 PersistentKeepalive = 1
 DeadTimeout = 3
@@ -172,9 +179,8 @@ Endpoint = 10.0.2.2:51820
 PersistentKeepalive = 1
 Interface = b
 Address = 192.168.20.1/30, fe80::1/64
-VRF = vrf-core
 EOF
-"$interguard" check "$tmp/conf/$hub.conf" >/dev/null
+"$interguard" check "$tmp/conf/$hub.conf" >"$tmp/check.out" 2>"$tmp/check.err"
 
 INTERGUARD_CONFIG_DIR=$tmp/conf LOG_LEVEL=verbose \
 	ip netns exec "$nsh" "$interguard" -f "$hub" >"$tmp/hub.log" 2>&1 &
@@ -182,25 +188,28 @@ pids+=($!)
 hub_pid=$!
 
 echo
+check "check: t-b in vrf-core from OverlayVRF" grep -q "vrf            vrf-core (from OverlayVRF)" "$tmp/check.out"
+check "check: t-a in no VRF (VRF = off)" grep -q "vrf            (none: VRF = off)" "$tmp/check.out"
+check "check: warns about a key file outside /etc/interguard" grep -q "$tmp/hub.key: warning: key file outside /etc/interguard/" "$tmp/check.err"
 check "hub created t-a and t-b" wait_for eval 'link_exists t-a && link_exists t-b'
 check_not "t-a has no carrier before any peer runs" has_carrier t-a
 check "t-a carrier down logged" grep -q "t-a: carrier down (waiting for a handshake)" "$tmp/hub.log"
 
 # --- standard wireguard-go peers ----------------------------------------------
 
-start_peer() { # start_peer NS NAME KEY ADDR4 HUB-ENDPOINT
-	local ns=$1 name=$2 key=$3 addr=$4 endpoint=$5
+start_peer() { # start_peer NS NAME KEY ADDR4 HUB-ENDPOINT [PSK-FILE]
+	local ns=$1 name=$2 key=$3 addr=$4 endpoint=$5 psk=(${6:+preshared-key "$6"})
 	LOG_LEVEL=verbose ip netns exec "$ns" "$wggo" -f "$name" >"$tmp/$name.log" 2>&1 &
 	pids+=($!)
 	wait_for test -S "/run/wireguard/$name.sock"
 	wg set "$name" private-key "$key" listen-port 51820 \
 		peer "$(cat "$tmp/hub.pub")" endpoint "$endpoint" allowed-ips 0.0.0.0/0,::/0 \
-		persistent-keepalive 1
+		persistent-keepalive 1 "${psk[@]}"
 	ip -n "$ns" addr add "$addr" dev "$name"
 	ip -n "$ns" addr add fe80::2/64 dev "$name" nodad
 	ip -n "$ns" link set "$name" up
 }
-start_peer "$nsa" wga "$tmp/a.key" 192.168.10.2/30 10.0.1.1:51820
+start_peer "$nsa" wga "$tmp/a.key" 192.168.10.2/30 10.0.1.1:51820 "$tmp/a.psk"
 start_peer "$nsb" wgb "$tmp/b.key" 192.168.20.2/30 10.0.2.1:51820
 
 # --- tests ----------------------------------------------------------------------
@@ -209,6 +218,7 @@ check "t-a gets carrier after the handshake" wait_for has_carrier t-a
 check "t-b gets carrier after the handshake" wait_for has_carrier t-b
 check "t-a carrier up logged" grep -q "t-a: carrier up (handshake completed)" "$tmp/hub.log"
 check "t-b is in VRF vrf-core" sh -c "ip -n $nsh -d link show t-b | grep -q 'vrf_slave table 100'"
+check_not "t-a is in no VRF" sh -c "ip -n $nsh -d link show t-a | grep -q vrf_slave"
 check "t-a has MTU 1420" sh -c "ip -n $nsh link show t-a | grep -q 'mtu 1420'"
 
 check "IPv4 hub -> a over t-a" nh $ping4 192.168.10.2

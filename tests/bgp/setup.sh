@@ -94,6 +94,7 @@ EOF
 		[[ -n $vrf ]] && echo "VRF = $vrf"
 	done
 } >"$STATE/interguard/hub.conf"
+chmod 600 "$STATE/interguard/hub.conf" # it holds the private key
 "$INTERGUARD" check "$STATE/interguard/hub.conf" >/dev/null
 
 INTERGUARD_CONFIG_DIR=$STATE/interguard LOG_LEVEL=verbose \
