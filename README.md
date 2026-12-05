@@ -49,12 +49,19 @@ apt install ./interguard_0.1.0_amd64.deb      # also installs iproute2
 interguard version
 ```
 
-Write `/etc/interguard/wan1.conf`, a hub with one remote site (keys from `wg genkey` /
-`wg pubkey`):
+Create the hub's key, readable by root only, and give its public key to the site:
+
+```sh
+cd /etc/interguard
+(umask 077; wg genkey > wan1.key)
+wg pubkey < wan1.key
+```
+
+Write `/etc/interguard/wan1.conf`, a hub with one remote site:
 
 ```ini
 [Hub]
-PrivateKey = <hub private key>
+PrivateKeyFile = wan1.key  # /etc/interguard/wan1.key
 ListenPort = 51820
 Prefix = w1-
 

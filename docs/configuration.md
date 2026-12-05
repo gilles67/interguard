@@ -28,9 +28,10 @@ where BGP runs.
 
 ```ini
 [Hub]
-PrivateKey = ...
+PrivateKeyFile = wan1.key     # /etc/interguard/wan1.key
 ListenPort = 51820
 Prefix = w1-
+OverlayVRF = vrf-core         # every interface of this hub, unless its [Peer] says otherwise
 
 [Peer]
 # Interface name: w1-paris
@@ -38,7 +39,6 @@ PublicKey = ...
 Endpoint = 203.0.113.10:51820
 Interface = paris
 Address = 169.254.10.1/30, fe80::1/64
-VRF = vrf-core
 MTU = 1420
 
 [Peer]
@@ -47,16 +47,16 @@ PublicKey = ...
 Endpoint = 198.51.100.20:51820
 Interface = lyon
 Address = 169.254.11.1/30, fe80::1/64
-VRF = vrf-core
 ```
 
 `/etc/interguard/wan2.conf`:
 
 ```ini
 [Hub]
-PrivateKey = ...
+PrivateKeyFile = wan2.key
 ListenPort = 51820
 Prefix = w2-
+OverlayVRF = vrf-core
 
 [Peer]
 # Interface name: w2-paris
@@ -64,7 +64,6 @@ PublicKey = ...
 Endpoint = 203.0.113.10:51821
 Interface = paris
 Address = 169.254.20.1/30, fe80::1/64
-VRF = vrf-core
 
 [Peer]
 # Interface name: w2-lyon
@@ -72,7 +71,6 @@ PublicKey = ...
 Endpoint = 198.51.100.20:51821
 Interface = lyon
 Address = 169.254.21.1/30, fe80::1/64
-VRF = vrf-core
 ```
 
 Start each hub in its WAN VRF:
@@ -83,7 +81,13 @@ ip vrf exec vrf-wan2 interguard wan2
 ```
 
 The UDP socket then lives in that VRF, so both hubs can use the same `ListenPort`.
-The underlay VRF is not a config key: it is chosen at launch time.
+Two VRFs are involved, and they must differ:
+
+- the **WAN VRF** (underlay), where the hub's UDP socket lives. It is not a config key: it
+  is chosen at launch time, with `ip vrf exec`, from `WAN_VRF` in
+  `/etc/interguard/HUB.env` when systemd starts the hub;
+- the **overlay VRF**, where the peer interfaces go and BGP runs: `OverlayVRF` in `[Hub]`,
+  or `VRF` in `[Peer]`.
 
 `interguard HUB-NAME` reads `/etc/interguard/HUB-NAME.conf` (set `INTERGUARD_CONFIG_DIR`
 to use another directory), creates one interface per peer, sets its MTU, VRF and addresses,
@@ -116,10 +120,12 @@ Exactly one per file.
 
 | Key | Meaning |
 | --- | --- |
-| `PrivateKey` | Required. Private key shared by all peers of this hub (`wg genkey`). |
+| `PrivateKey` | Private key shared by all peers of this hub (`wg genkey`). Exactly one of `PrivateKey` and `PrivateKeyFile` is required. |
+| `PrivateKeyFile` | Path of a file holding the private key, instead of `PrivateKey`: see [Key files](#key-files). |
 | `ListenPort` | UDP listening port shared by all peers of this hub, 0 to 65535. Default: random. |
 | `Prefix` | Optional prefix prepended to every peer interface name (e.g. `w1-`). Default: empty. |
 | `FwMark` | fwmark on outgoing UDP packets (as in WireGuard): `off`, decimal or `0x` hex. Default: off. |
+| `OverlayVRF` | Optional default overlay VRF (where BGP runs) of every peer interface of this hub. The VRF must exist. `VRF` in `[Peer]` overrides it: see [Overlay VRF](#overlay-vrf). Default: none. |
 
 ### `[Peer]`
 
@@ -129,18 +135,95 @@ At least one per file.
 | --- | --- |
 | `PublicKey` | Required. Remote public key. Must be unique within a hub, and differ from the hub's own key. |
 | `PresharedKey` | Optional, as in WireGuard (`wg genpsk`). |
+| `PresharedKeyFile` | Path of a file holding the preshared key, instead of `PresharedKey`: see [Key files](#key-files). |
 | `Endpoint` | Optional remote `host:port` (`[addr]:port` for IPv6). Roaming works as in WireGuard. |
 | `PersistentKeepalive` | Optional, in seconds, or `off` (default). Recommended for fast carrier detection, see below. |
 | `DeadTimeout` | Optional, in seconds, or `off`. How long the peer may stay silent before its interface loses carrier. Must be longer than `PersistentKeepalive`. Default: `PersistentKeepalive` × 3 + 5 s, or `off` without `PersistentKeepalive`. |
 | `Interface` | Required. Interface name, appended to the hub `Prefix` (`w1-` + `paris` = `w1-paris`). |
 | `Address` | Addresses assigned to that interface, with prefix length (`169.254.10.1/30`), comma separated. |
 | `MTU` | Interface MTU, 68 to 65535, at least 1280 if the interface has IPv6 addresses. Default: 1420. |
-| `VRF` | Optional overlay VRF to enslave the interface to (where BGP runs). The VRF must exist. |
+| `VRF` | Overlay VRF to enslave the interface to (where BGP runs), or `off` for none. The VRF must exist. Default: the hub's `OverlayVRF`, if any. |
 
 There is no `AllowedIPs` in `[Peer]`: packets from a peer are accepted whatever their source
 address, since BGP may send any prefix over any tunnel. Up to 0.1.0 it was an optional
 source filter; since 0.2.0 it is an error. To drop spoofed sources, filter on the peer
 interface with nftables: see [operations.md, "Anti-spoofing"](operations.md#anti-spoofing).
+
+### Overlay VRF
+
+Each peer interface ends up in one overlay VRF, or none:
+
+| `OverlayVRF` in `[Hub]` | `VRF` in `[Peer]` | Interface goes into |
+| --- | --- | --- |
+| not set | not set | no VRF |
+| `vrf-core` | not set | `vrf-core` (inherited) |
+| any | `vrf-other` | `vrf-other` |
+| any | `off` | no VRF |
+
+`off` is a keyword, in any case (`off`, `Off`, `OFF`), so a VRF cannot be named `off`.
+`OverlayVRF = off` is an error: leave the key out instead. `interguard check` prints the
+VRF of each interface, with `(from OverlayVRF)` when it is inherited.
+
+This is handy on a site that acts as a hub for many others: every interface goes into the
+VRF where BGP runs, and only the exceptions say so.
+
+```ini
+[Hub]
+PrivateKeyFile = wan1.key
+ListenPort = 51820
+Prefix = w1-
+OverlayVRF = vrf-core
+
+[Peer]
+# w1-lyon, in vrf-core (inherited), like every other branch site.
+PublicKey = ...
+Interface = lyon
+Address = 10.255.1.0/31
+PersistentKeepalive = 25
+
+[Peer]
+# w1-partner, a partner network kept apart in its own VRF.
+PublicKey = ...
+Interface = partner
+Address = 10.255.9.0/31
+PersistentKeepalive = 25
+VRF = vrf-partner
+
+[Peer]
+# w1-lab, in no VRF at all: routed by the main table.
+PublicKey = ...
+Interface = lab
+Address = 10.255.8.0/31
+PersistentKeepalive = 25
+VRF = off
+```
+
+`interguard check` warns when `OverlayVRF` or a peer's `VRF` names the hub's WAN VRF
+(`WAN_VRF` in the `HUB.env` file next to `HUB.conf`): the tunnels would then be routed into
+the VRF that carries them.
+
+### Key files
+
+`PrivateKeyFile` and `PresharedKeyFile` keep keys out of the config file, so it can be
+shown or shared without them:
+
+```sh
+cd /etc/interguard
+(umask 077; wg genkey > wan1.key)
+```
+
+- The file holds the base64 key, as written by `wg genkey` or `wg genpsk`. Spaces around
+  it and the trailing newline are ignored; anything else is an error naming the file.
+- A relative path is relative to the config file's directory: `PrivateKeyFile = wan1.key`
+  in `/etc/interguard/wan1.conf` reads `/etc/interguard/wan1.key`.
+- The files are read when the config is loaded, so `interguard check` (run by systemd
+  before the hub starts) reports a missing or invalid key file.
+- `PrivateKey` and `PrivateKeyFile` may not both be set, nor `PresharedKey` and
+  `PresharedKeyFile`.
+
+Keep key files in `/etc/interguard/`, mode `600`, owned by root. `interguard check` warns
+otherwise (see [Validation](#validation)). Error messages and `check` output never show
+key material.
 
 ### Carrier and liveness
 
@@ -168,7 +251,9 @@ Carrier needs Linux 5.0 or later (`TUNSETCARRIER`).
 
 `interguard check <file>` validates a file without starting anything, prints every
 problem as `file:line: message`, and on success prints the interfaces that would be
-created. It exits with 0 if the file is valid, 1 if not, 2 on wrong usage.
+created. It exits with 0 if the file is valid, 1 if not, 2 on wrong usage. Warnings go to
+stderr as `file:line: warning: message` (or `file: warning: message`) and never change the
+exit status.
 
 Rules besides those in the tables above:
 
@@ -180,6 +265,15 @@ Rules besides those in the tables above:
   is a warning, not an error: `check` prints it and exits with 0.
 - An address may appear only once per interface. The same address on different interfaces
   is fine (e.g. `fe80::1/64` on every peer interface).
+
+`check` also warns when:
+
+- `OverlayVRF` or a peer's `VRF` is the hub's WAN VRF (`WAN_VRF` in `HUB.env` next to the
+  config file; `HUB.conf` must be named that way for `check` to find it);
+- the config file or a key file can be read or written by group or others (fix:
+  `chmod 600`), or, when `check` runs as root, is not owned by root;
+- a key file is outside `/etc/interguard/`: the AppArmor profile planned for 0.3.0 will
+  only let the hub read that directory.
 
 ## UAPI extensions
 

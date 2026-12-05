@@ -74,7 +74,8 @@ A **hub** is one InterGuard process, with one private key and one UDP port, and 
 interface per remote site. Name it after the WAN uplink it uses: `wan1`. Its configuration is
 `/etc/interguard/wan1.conf`.
 
-1. Generate the hub's keys. Give the public key to the sites.
+1. Generate the hub's keys. `umask 077` makes the key file readable by root only. Give the
+   public key to the sites.
 
    ```sh
    cd /etc/interguard
@@ -83,12 +84,13 @@ interface per remote site. Name it after the WAN uplink it uses: `wan1`. Its con
    cat wan1.pub
    ```
 
-2. Write the config from the example, then replace the `<...>` placeholders. Use the content
-   of `wan1.key` for `PrivateKey`, and each site's public key for its `PublicKey`.
+2. Write the config from the example, then replace the `<...>` placeholders with each
+   site's public key. The hub reads its private key from `wan1.key` (`PrivateKeyFile`), so
+   the config file holds no secret, unless you add `PresharedKey` (keep those in files too,
+   with `PresharedKeyFile`).
 
    ```sh
-   cp hub.conf.example wan1.conf
-   chmod 600 wan1.conf
+   (umask 077; cp hub.conf.example wan1.conf)
    editor wan1.conf
    ```
 
@@ -96,7 +98,7 @@ interface per remote site. Name it after the WAN uplink it uses: `wan1`. Its con
 
    ```ini
    [Hub]
-   PrivateKey = <content of wan1.key>
+   PrivateKeyFile = wan1.key
    ListenPort = 51820
    Prefix = w1-
 
@@ -111,7 +113,8 @@ interface per remote site. Name it after the WAN uplink it uses: `wan1`. Its con
    This creates the interface `w1-paris` with address `10.255.1.0/31`.
 
 3. Check it. `interguard check` gives the file and line of each mistake, then shows the
-   interfaces it would create:
+   interfaces it would create. It also warns (without failing) when a file is readable by
+   others or a key file is outside `/etc/interguard/`:
 
    ```sh
    interguard check /etc/interguard/wan1.conf

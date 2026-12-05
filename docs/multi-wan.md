@@ -27,12 +27,16 @@ setup (`tests/bgp/run.sh --scenario multiwan`, see [testing.md](testing.md)).
 - **One hub per WAN.** Each hub is one `interguard` process with its own config file,
   `/etc/interguard/<hub>.conf`, its own private key and UDP port, and its own interface
   prefix (`w1-`, `w2-`) so that interface names never collide.
-- **The underlay VRF is chosen at launch, not in the config.** Each hub is started with
+- **Two VRFs per hub, with different jobs.** The **WAN VRF** (underlay) is where the hub's
+  UDP socket lives; the **overlay VRF** is where its peer interfaces go and BGP runs. They
+  must differ: `interguard check` warns when they are the same.
+- **The WAN VRF is chosen at launch, not in the config.** Each hub is started with
   `ip vrf exec <wan-vrf> interguard <hub>`, so its UDP socket sends and receives through
-  that WAN only. Both hubs can then use the same port. There is no `UnderlayVRF` key.
-- **The overlay lives in `vrf-core`.** Every hub puts its peer interfaces there (`VRF =
-  vrf-core` in `[Peer]`), next to the LAN, and FRR runs BGP in that VRF: one session per
-  remote site and per WAN.
+  that WAN only. Both hubs can then use the same port. systemd takes the name from
+  `WAN_VRF` in `/etc/interguard/<hub>.env`; there is no `UnderlayVRF` key.
+- **The overlay lives in `vrf-core`.** Every hub puts its peer interfaces there
+  (`OverlayVRF = vrf-core` in `[Hub]`), next to the LAN, and FRR runs BGP in that VRF: one
+  session per remote site and per WAN.
 - **Failover is plain routing.** BFD (under a second) and InterGuard carrier
   (`DeadTimeout`) take a dead WAN's sessions down; BGP moves traffic to the other WAN; when
   the WAN returns, sessions come back and the preferred path is used again.
@@ -119,19 +123,24 @@ makes `ip vrf exec` fail.
 ## 2. Configure the hubs
 
 `/etc/interguard/wan1.conf` and `wan2.conf` (see the example files): same `ListenPort`,
-different `Prefix`, different `PrivateKey`, one `[Peer]` per site with that site's
-interface for this WAN, and `VRF = vrf-core`. Check them:
+different `Prefix`, a different private key (`PrivateKeyFile = wan1.key`, `wan2.key`),
+`OverlayVRF = vrf-core`, and one `[Peer]` per site with that site's interface for this
+WAN. Generate the keys with `(umask 077; wg genkey > /etc/interguard/wan1.key)`, and the
+same for `wan2.key`.
 
-```sh
-interguard check /etc/interguard/wan1.conf
-interguard check /etc/interguard/wan2.conf
-```
-
-Then tell each hub its WAN VRF, in `/etc/interguard/<hub>.env`:
+Tell each hub its WAN VRF, in `/etc/interguard/<hub>.env`:
 
 ```sh
 echo WAN_VRF=vrf-wan1 > /etc/interguard/wan1.env
 echo WAN_VRF=vrf-wan2 > /etc/interguard/wan2.env
+```
+
+Check them. `check` reads `wan1.env` next to `wan1.conf`, prints both VRFs (`wan vrf`,
+`overlay vrf`, and the VRF of each interface), and warns if they are the same:
+
+```sh
+interguard check /etc/interguard/wan1.conf
+interguard check /etc/interguard/wan2.conf
 ```
 
 Remote sites need **one WireGuard interface per hub** (`paris-w1.conf`, `paris-w2.conf`):

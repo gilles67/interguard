@@ -41,9 +41,14 @@ to `github.com/gilles67/interguard` and the binary to `interguard`. The plan is 
 Landed so far:
 
 - `config/`: parser and validator for the `[Hub]` / `[Peer]` file
-  (`docs/configuration.md`).
+  (`docs/configuration.md`). `OverlayVRF` in `[Hub]` is resolved there: `Peer.VRF` is the
+  effective VRF and `Peer.VRFInherited` says whether it follows `OverlayVRF`, so `hub/` knows
+  nothing of inheritance. `PrivateKeyFile` / `PresharedKeyFile` are read at load time,
+  relative to the config file's directory. `config/env.go` reads `WAN_VRF` from `HUB.env`.
 - `interguard check <file>` (`check.go`): validates a config file and prints the interfaces
-  it would create. Example file: `examples/wan1.conf`.
+  it would create, with their effective VRF and the hub's WAN VRF. Warns (exit status still
+  0) on overlay VRF = WAN VRF, on config and key file modes and owners, and on key files
+  outside `/etc/interguard/`. Example file: `examples/wan1.conf`.
 - `device/peer_tun.go`: one TUN per peer (`Peer.AttachTUN`), accepting any source address,
   hooked into `send.go` / `receive.go` / `removePeerLocked` with a few lines each. A
   device may have no device-level TUN (`NewDevice(nil, ...)`).
@@ -117,12 +122,13 @@ What InterGuard changes:
    (`docs/operations.md`, "Anti-spoofing").
 4. **Carrier**: `TUNSETCARRIER` follows handshake / session state.
 5. **Config**: a wg-quick-like file where `[Interface]` is renamed `[Hub]`
-   (`PrivateKey`, `ListenPort`, `Prefix`, `FwMark`), and `igctl`. UAPI gains
+   (`PrivateKey` or `PrivateKeyFile`, `ListenPort`, `Prefix`, `FwMark`, `OverlayVRF`), and
+   `igctl`. UAPI gains
    device key `prefix=` and per-peer keys `interface_name=`, `mtu=`,
    `address=`, `vrf=`. `get=1` output stays compatible so `wg show` keeps
    working for keys, endpoints and handshakes.
 6. **VRFs**: underlay, no config key: the hub is launched in its WAN VRF with
-   `ip vrf exec <vrf> interguard ...`, so its UDP socket lives there; overlay, each peer interface is enslaved to its `VRF` via netlink, with addresses, MTU and link up
+   `ip vrf exec <vrf> interguard ...`, so its UDP socket lives there; overlay, each peer interface is enslaved to its `VRF` (or the hub's `OverlayVRF`) via netlink, with addresses, MTU and link up
    done by the daemon. VRFs themselves are managed by the administrator.
 
 ## Working conventions

@@ -7,6 +7,20 @@ All notable changes to InterGuard are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`OverlayVRF`** in `[Hub]`: default overlay VRF (where BGP runs) of every peer interface
+  of the hub. `VRF` in `[Peer]` overrides it, and `VRF = off` keeps one interface out of
+  any VRF; a VRF named `off` is therefore not allowed. `interguard check` prints the VRF
+  each interface ends up in, with `(from OverlayVRF)` when inherited, and the hub's WAN
+  VRF from `HUB.env`; it warns when the overlay VRF and the WAN VRF are the same.
+- **`PrivateKeyFile`** in `[Hub]` and **`PresharedKeyFile`** in `[Peer]`: read the key from a
+  file (as written by `wg genkey` / `wg genpsk`), relative to the config file's directory,
+  instead of writing it in the config. `interguard check` warns when the config file or a
+  key file can be read or written by group or others, is not owned by root (when checked as
+  root), or when a key file is outside `/etc/interguard/`. Warnings never make `check`
+  fail. The examples and `hub.conf.example` now use `PrivateKeyFile` and `OverlayVRF`.
+
 ### Removed
 
 - **`AllowedIPs` in `[Peer]`** (the optional source filter). It does not fit routers running

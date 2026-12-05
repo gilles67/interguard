@@ -12,6 +12,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -86,15 +87,16 @@ func Load(path string) (*Config, error) {
 	return Parse(f, path)
 }
 
-// Parse reads and validates a config. name is used in error messages.
-// On failure the error is an *Error listing every problem found.
+// Parse reads and validates a config. name is used in error messages, and
+// relative key file paths are relative to its directory. On failure the
+// error is an *Error listing every problem found.
 func Parse(r io.Reader, name string) (*Config, error) {
 	e := &Error{File: name}
 	sections, err := readSections(r, e)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
-	cfg := build(sections, e)
+	cfg := build(sections, filepath.Dir(name), e)
 	if len(e.Problems) > 0 {
 		sortProblems(e.Problems)
 		return nil, e

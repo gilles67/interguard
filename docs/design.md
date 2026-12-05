@@ -100,7 +100,8 @@ uplink fails.
 ### 6. Configuration
 
 - The wg-quick `[Interface]` section is renamed `[Hub]`, since it no longer
-  describes an interface but the shared UDP side. It gains `Prefix`.
+  describes an interface but the shared UDP side. It gains `Prefix`, and in 0.2.0
+  `OverlayVRF` (default overlay VRF of the peer interfaces) and `PrivateKeyFile`.
 - UAPI extended with device key `prefix=` and per-peer keys
   `interface_name=`, `mtu=`, `address=`, `vrf=`. See
   [configuration.md](configuration.md).
