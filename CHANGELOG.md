@@ -22,6 +22,16 @@ All notable changes to InterGuard are listed here. The format follows
   "Keep network managers away from InterGuard interfaces" in `docs/operations.md` for
   systemd-networkd and NetworkManager.
 
+- Counter of handshake initiations from a key that is not a peer of the hub:
+  `unknown_peer_handshakes` in `get=1`, `interguard_hub_unknown_peer_handshakes_total` in
+  `igctl metrics`. It shows a site configured with a wrong key, or a peer removed from the
+  hub but not from the site.
+- Security regression tests (`TestSecurity...`, and the `security:` checks of
+  `tests/hub-netns.sh`): unknown and removed peers, isolation between peer interfaces in
+  both directions, `interguard check` warnings, no key material in any output, modes of
+  the UAPI socket and of `/run/interguard`, a non-root user refused by the socket, the
+  nftables anti-spoofing recipe loaded from `docs/operations.md` (IPv6 now checked too).
+  `docs/operations.md` lists the expected modes ("Files and permissions").
 - Automated security checks in GitHub Actions: govulncheck on every push and every
   night, gosec (blocking on InterGuard's own code), fuzzing of the config parser, the key
   decoding, UAPI `set=1` and `igctl pubkey` (30 s per target on every push, 30 minutes

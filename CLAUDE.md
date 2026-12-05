@@ -138,6 +138,12 @@ Landed so far:
   CodeQL in `codeql.yml`; Dependabot (gvisor ignored, updated by hand). Fuzz targets:
   `config` (`FuzzParse`, `FuzzParseKey`), `device` (`FuzzIpcSet`), `cmd/igctl`
   (`FuzzPubkey`); failing inputs go in the package's `testdata/fuzz/`.
+- Security regression tests (0.3.0), listed in `docs/testing.md`: `TestSecurity...` in
+  `device/security_test.go` (unknown and removed peers, isolation, no keys in UAPI
+  errors), the root package, `cmd/igctl`, `hub` (logs, integration tag), and the
+  `security:` checks of `tests/hub-netns.sh` (modes, non-root socket access, anti-spoofing
+  recipe from the doc). `unknown_peer_handshakes` counter: one-line hook in
+  `device/noise-protocol.go`.
 
 Next steps up to 1.0.0 are in
 [`docs/roadmap.md`](docs/roadmap.md).

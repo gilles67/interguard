@@ -9,6 +9,9 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/hex"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -94,5 +97,41 @@ func TestStatusNotRunning(t *testing.T) {
 	}
 	if code := runStatus([]string{"--jsn"}, &stdout, &stderr); code != 2 {
 		t.Errorf("bad option: exit code %d", code)
+	}
+}
+
+// TestSecurityStatusNoKeys: interguard status and status --json never show
+// the private key or a preshared key of the hub they read.
+func TestSecurityStatusNoKeys(t *testing.T) {
+	get, err := os.ReadFile("hubstate/testdata/get.txt") // private and preshared keys
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := hubstate.Parse("wan1", bytes.NewReader(get))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	printStatus(&out, st, time.Unix(1764540012, 0))
+	js, err := hubstate.JSON([]*hubstate.Hub{st}, time.Unix(1764540012, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var secrets []string
+	for _, line := range strings.Split(string(get), "\n") {
+		k, v, _ := strings.Cut(line, "=")
+		if (k == "private_key" || k == "preshared_key") && strings.Trim(v, "0") != "" {
+			b, _ := hex.DecodeString(v)
+			b64 := base64.StdEncoding.EncodeToString(b)
+			secrets = append(secrets, v[:16], b64[:12])
+		}
+	}
+	if len(secrets) < 4 {
+		t.Fatalf("testdata holds %d secrets", len(secrets)/2)
+	}
+	for _, s := range secrets {
+		if strings.Contains(out.String(), s) || strings.Contains(string(js), s) {
+			t.Errorf("status shows key material %s…", s[:6])
+		}
 	}
 }

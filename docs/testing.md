@@ -282,6 +282,28 @@ All run without root, in GitHub Actions and locally. Install the pinned tools wi
   Actions runs. In a public repository, GitHub disables scheduled workflows after 60 days
   without activity; re-enable them in the Actions tab.
 
+### Security regression tests
+
+Tests that pin security properties, so that a later change cannot break them silently.
+Unit tests are named `TestSecurity...` (`go test -run TestSecurity ./...`); the root tests
+are the `security:` and `nftables:` checks of `tests/hub-netns.sh`.
+
+| Property | Test |
+| --- | --- |
+| A key that is not a peer, sending valid handshake initiations, gets no session, makes no interface appear, and is counted (`unknown_peer_handshakes`) | `TestSecurityUnknownPeer` (`device`) |
+| A removed peer: its interface is gone, its old session's packets go nowhere, a new handshake from it fails | `TestSecurityRemovedPeer` (`device`) |
+| With three peers, a packet received from one only comes out of its own interface, whatever its inner addresses (another peer's, broadcast, multicast, link-local) | `TestSecurityIsolationReceive` (`device`) |
+| Nothing read from one peer's interface is sent to another peer | `TestSecurityIsolationSend` (`device`) |
+| `interguard check` warns about a config or key file readable by group or others, and a key file outside `/etc/interguard/` | `TestSecurityCheckWarnings` (root package) |
+| No key material in errors and logs for invalid UAPI input | `TestSecurityNoKeysInUAPIErrors` (`device`) |
+| No key material in `igctl show`, `--json`, the metrics, `igctl peer` errors | `TestSecurityNoKeysInOutputs` (`cmd/igctl`) |
+| No key material in `interguard status` and `--json` | `TestSecurityStatusNoKeys` (root package) |
+| No key material in the hub's logs (start, reload, restore, invalid UAPI input, stop; every level) | `TestSecurityLogsHoldNoKeys` (`hub`, integration tag) |
+| The UAPI socket is root's, mode 700; `/run/wireguard` and `/run/interguard` 755, the lock and reload files 644 (no secret in them); a non-root user cannot connect to the socket | `tests/hub-netns.sh`, `security:` (the non-root check needs root or `/etc/subuid` entries) |
+| The nftables anti-spoofing recipe of `operations.md`, loaded from the doc as written: sources outside the sets are dropped (IPv4 and IPv6), sources in them pass | `tests/hub-netns.sh`, `nftables:` |
+
+Fuzzing (below) covers the parsers of untrusted or hand-written input.
+
 ### Fuzzing
 
 | Target | Package | Checks |

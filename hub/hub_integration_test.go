@@ -522,10 +522,11 @@ Interface = a
 	}
 }
 
-// TestLogsHoldNoKeys starts a hub, reloads it and stops it with every log
-// line enabled, and looks for the test keys in the output: key material
+// TestSecurityLogsHoldNoKeys starts a hub, reloads it, has it restore a
+// deleted interface, sends it invalid UAPI input and stops it, with every
+// log line enabled, and looks for the test keys in the output: key material
 // must never be logged.
-func TestLogsHoldNoKeys(t *testing.T) {
+func TestSecurityLogsHoldNoKeys(t *testing.T) {
 	needRoot(t)
 	loUp(t)
 	const (
@@ -575,21 +576,50 @@ Interface = b
 	if _, err := h.Reload(rlConfigFor(t, strings.Replace(conf, "ListenPort = 51897", "ListenPort = 51895", 1))); err == nil {
 		t.Error("ListenPort change accepted")
 	}
+	// An interface deleted from outside, restored (0.3.0).
+	if l, err := netlink.LinkByName("t-a"); err == nil {
+		if err := netlink.LinkDel(l); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor(t, "the restore", func() bool { return len(logs.matching("interface restored")) > 0 })
+	// Invalid UAPI input around the keys (errors are logged).
+	pskSK, _ := config.ParseSecretKey(psk)
+	pskHex := hex.EncodeToString(pskSK[:])
+	for _, bad := range []string{
+		"public_key=" + hex.EncodeToString(mustKeyFor(t, "q/fHJtlDQ446VMIOXW1kulWKkJ3Q4ulH05MhdL1Bgvs=")) + "\npreshared_key=" + pskHex + "z\n",
+		"private_key=" + pskHex[:62] + "\n",
+		"public_key=" + hex.EncodeToString(mustKeyFor(t, "q/fHJtlDQ446VMIOXW1kulWKkJ3Q4ulH05MhdL1Bgvs=")) + "\npreshared_key=" + pskHex + "\nmtu=1\n",
+	} {
+		if err := h.Device().IpcSet(bad); err == nil {
+			t.Errorf("accepted: %q", bad)
+		}
+	}
 	h.Close()
 	waitGone(t, "t-a")
 
 	out := logs.String()
-	if !strings.Contains(out, "reload: peer changed") || !strings.Contains(out, "DEBUG: (test)") {
+	if !strings.Contains(out, "reload: peer changed") || !strings.Contains(out, "DEBUG: (test)") ||
+		!strings.Contains(out, "interface restored") || !strings.Contains(out, "IPC error") {
 		t.Fatalf("the logs do not cover start and reload:\n%s", out)
 	}
 	for _, k := range []string{priv, psk, psk2} {
 		sk, _ := config.ParseSecretKey(k)
-		for _, form := range []string{k, hex.EncodeToString(sk[:]), strings.TrimRight(k, "=")} {
+		for _, form := range []string{k, hex.EncodeToString(sk[:]), strings.TrimRight(k, "="), hex.EncodeToString(sk[:])[:32], k[:16]} {
 			if strings.Contains(out, form) {
 				t.Errorf("the logs hold key material %s", form)
 			}
 		}
 	}
+}
+
+func mustKeyFor(t *testing.T, s string) []byte {
+	t.Helper()
+	k, err := config.ParseKey(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k[:]
 }
 
 func rlConfigFor(t *testing.T, s string) *config.Config {

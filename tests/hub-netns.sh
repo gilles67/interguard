@@ -45,6 +45,11 @@
 # Any source address is accepted from a peer. The anti-spoofing recipe of
 # docs/operations.md (nftables) is then tested on t-b, if nft is installed.
 #
+# Security section: modes and owners of the UAPI socket and of
+# /run/interguard, a non-root user refused by the socket (as root, or with
+# subordinate IDs in /etc/subuid), and the anti-spoofing recipe, loaded from
+# docs/operations.md as it is written.
+#
 # Usage: tests/hub-netns.sh [INTERGUARD [WIREGUARD-GO [IGCTL]]]
 #
 # Without arguments, interguard and igctl are built from this tree and wireguard-go from
@@ -58,7 +63,13 @@ set -eu
 umask 077 # keys are written to the temporary directory
 
 if [[ $(id -u) != 0 ]]; then
-	IG_TEST_UNSHARED=1 exec unshare -Urnm --propagation private "$0" "$@"
+	# With subordinate IDs (/etc/subuid), map them too: the security checks
+	# then have a non-root user to try the UAPI socket with.
+	map=()
+	if command -v newuidmap >/dev/null && grep -q "^$(id -un):" /etc/subuid 2>/dev/null; then
+		map=(--map-auto)
+	fi
+	IG_TEST_UNSHARED=1 exec unshare -Urnm "${map[@]}" --propagation private "$0" "$@"
 fi
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -172,7 +183,7 @@ elapsed() { awk -v a="$1" -v b="$(now)" 'BEGIN { printf "%.1f", b - a }'; }
 if [[ ${IG_TEST_UNSHARED:-} == 1 ]]; then
 	mount -t tmpfs none /run
 fi
-mkdir -p /run/netns /run/wireguard
+mkdir -p -m 755 /run/netns /run/wireguard
 
 # --- binaries -----------------------------------------------------------------
 
@@ -284,8 +295,10 @@ Address = 192.168.20.1/30, fe80::1/64
 EOF
 "$interguard" check "$tmp/conf/$hub.conf" >"$tmp/check.out" 2>"$tmp/check.err"
 
-INTERGUARD_CONFIG_DIR=$tmp/conf LOG_LEVEL=verbose \
-	ip netns exec "$nsh" "$interguard" -f "$hub" >"$tmp/hub.log" 2>&1 &
+# umask 022, systemd's default for the unit: the security checks expect the
+# modes the hub's files have in production.
+(umask 022 && INTERGUARD_CONFIG_DIR=$tmp/conf LOG_LEVEL=verbose \
+	exec ip netns exec "$nsh" "$interguard" -f "$hub") >"$tmp/hub.log" 2>&1 &
 pids+=($!)
 hub_pid=$!
 
@@ -379,6 +392,28 @@ assert a == b, (a, b)
 check_not "igctl show: a hub that is not running" "$igctl" show nohub$suffix
 check "igctl: the error names the socket" sh -c "'$igctl' show nohub$suffix 2>&1 | grep -q 'hub nohub$suffix is not running (no socket /var/run/wireguard/nohub$suffix.sock)'"
 check "logs filter on keys (interface=t-a)" grep -q " interface=t-a " "$tmp/hub.log"
+
+# --- security: permissions ------------------------------------------------------
+sock=/run/wireguard/$hub.sock
+mode() { stat -c '%u %a %F' "$1"; }
+check "security: UAPI socket owned by root, mode 700" test "$(mode "$sock")" = "0 700 socket"
+check "security: /run/wireguard owned by root, mode 755" test "$(mode /run/wireguard)" = "0 755 directory"
+check "security: /run/interguard owned by root, mode 755" test "$(mode /run/interguard)" = "0 755 directory"
+check "security: lock file owned by root, mode 644, holds the hub's PID" eval \
+	'test "$(mode /run/interguard/$hub.lock)" = "0 644 regular file" && test "$(cat /run/interguard/$hub.lock)" = "$hub_pid"'
+check_not "security: nothing else in /run/interguard" sh -c "ls -A /run/interguard | grep -v '^$hub\.lock\$'"
+# A non-root user: nobody (65534), if this namespace has it.
+as_nobody() { setpriv --reuid=65534 --regid=65534 --clear-groups "$@"; }
+if as_nobody true 2>/dev/null; then
+	connect='import socket, sys; s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.sendall(b"get=1\n\n"); print(s.recv(100))'
+	check_not "security: a non-root user cannot connect to the UAPI socket" as_nobody python3 -I -c "$connect" "$sock"
+	check "security: refused with permission denied" sh -c \
+		"setpriv --reuid=65534 --regid=65534 --clear-groups python3 -I -c '$connect' '$sock' 2>&1 | grep -q PermissionError"
+	check "security: root can (same command)" python3 -I -c "$connect" "$sock"
+	check_not "security: igctl show as a non-root user fails" as_nobody "$igctl" show "$hub"
+else
+	echo "SKIP: security: non-root access to the UAPI socket (no uid 65534 here: run as root, or add $(id -un) to /etc/subuid)"
+fi
 check "wg show lists both peers" sh -c "wg show '$hub' peers | wc -l | grep -qx 2"
 check "wg showconf still works" sh -c "wg showconf '$hub' | grep -q '^ListenPort = 51820'"
 printf 'get=1\n\n' | uapi "$hub" >"$tmp/get.out"
@@ -441,37 +476,38 @@ nh ip route add 10.99.0.2/32 dev t-b vrf vrf-core
 check "any source accepted from a" na $ping4 -I 10.99.0.1 192.168.10.1
 check "any source accepted from b" nb $ping4 -I 10.99.0.2 192.168.20.1
 
-# Anti-spoofing with nftables, the recipe of docs/operations.md on t-b (in a
-# VRF, as on a real router): only sources in the set get through.
+# --- security: anti-spoofing ---------------------------------------------------
+# The nftables recipe of docs/operations.md, taken from the doc as it is
+# written, on t-b (in a VRF, as on a real router): only sources in the sets
+# get through, IPv4 and IPv6.
 nft=$(PATH=$PATH:/usr/sbin:/sbin command -v nft || true)
 if [[ -n $nft ]]; then
-	nh "$nft" -f - <<'EOF'
-table inet antispoof {
-	set b_v4 {
-		type ipv4_addr
-		flags interval
-		elements = { 192.168.20.2 }
-	}
-	set b_v6 {
-		type ipv6_addr
-		flags interval
-		elements = { fe80::/64 }
-	}
-	chain prerouting {
-		type filter hook prerouting priority raw; policy accept;
-		iifname "t-b" ip saddr != @b_v4 counter drop
-		iifname "t-b" ip6 saddr != @b_v6 counter drop
-	}
-}
-EOF
+	recipe=$tmp/interguard-antispoof.nft
+	awk '/^# \/etc\/nftables.d\/interguard-antispoof.nft/ { f = 1 } f && /^```/ { exit } f' "$repo/docs/operations.md" |
+		sed -e 's/w1-paris/t-b/g' -e 's|10.255.1.1, 10.20.0.0/16|192.168.20.2|' >"$recipe"
+	check "security: recipe found in docs/operations.md" grep -q 'iifname "t-b" ip6 saddr != @paris_v6 counter drop' "$recipe"
+	# IPv6 in the recipe's set: an address for t-b (live, through igctl, so
+	# the hub does not remove it) and two for b, one outside the set.
+	"$igctl" peer set "$hub" --interface b --address 2001:db8:20::1/64 >/dev/null 2>&1
+	nb ip addr add 2001:db8:20::2/64 dev wgb nodad
+	nb ip addr add 2001:db8:99::2/64 dev wgb nodad
+	check "security: nft -f the recipe" nh "$nft" -f "$recipe"
 	check "nftables: source in the set accepted from b" nb $ping4 192.168.20.1
 	check "nftables: IPv6 link-local accepted from b" nb $ping6 fe80::1%wgb
+	check "nftables: IPv6 source in the set accepted from b" nb $ping6 -I 2001:db8:20::2 2001:db8:20::1
 	check_not "nftables: source 10.99.0.2 dropped from b" nb $ping4 -I 10.99.0.2 192.168.20.1
-	check "nftables: drop counted" sh -c "ip netns exec $nsh '$nft' list chain inet antispoof prerouting | grep -E 'ip saddr != @b_v4 counter packets [1-9]'"
+	check_not "nftables: IPv6 source 2001:db8:99::2 dropped from b" nb $ping6 -I 2001:db8:99::2 2001:db8:20::1
+	check "nftables: drops counted, IPv4 and IPv6 (nft list chain, as documented)" sh -c \
+		"ip netns exec $nsh '$nft' list chain inet antispoof prerouting >'$tmp/chain' &&
+		grep -qE 'ip saddr != @paris_v4 counter packets [1-9]' '$tmp/chain' &&
+		grep -qE 'ip6 saddr != @paris_v6 counter packets [1-9]' '$tmp/chain'"
 	check "nftables: a not affected" na $ping4 -I 10.99.0.1 192.168.10.1
-	nh "$nft" add element inet antispoof b_v4 '{ 10.99.0.2 }'
-	check "nftables: source accepted once added to the set" nb $ping4 -I 10.99.0.2 192.168.20.1
+	nh "$nft" add element inet antispoof paris_v4 '{ 10.99.0.2 }'
+	check "nftables: source accepted once added to the set (nft add element, as documented)" nb $ping4 -I 10.99.0.2 192.168.20.1
 	nh "$nft" delete table inet antispoof
+	nb ip addr del 2001:db8:20::2/64 dev wgb
+	nb ip addr del 2001:db8:99::2/64 dev wgb
+	"$igctl" peer set "$hub" --interface b --replace-addresses --address 192.168.20.1/30 --address fe80::1/64 >/dev/null 2>&1
 else
 	echo "SKIP: nftables anti-spoofing recipe (nft not found)"
 fi
@@ -488,6 +524,7 @@ reload() { "$interguard" reload "$hub" >"$tmp/reload.out" 2>&1; }
 sed -i 's|^Address = 192.168.20.1/30, fe80::1/64|Address = 192.168.21.1/30, fe80::1/64|' "$conf"
 check "reload: b's address" reload
 check "reload: summary" grep -qx "hub $hub reloaded: 1 changed; 1 peer untouched" "$tmp/reload.out"
+check "security: reload result owned by root, mode 644" test "$(mode /run/interguard/$hub.reload)" = "0 644 regular file"
 check "reload: change logged" grep -qE "^INFO: reload: peer changed hub=$hub interface=t-b peer=[^ ]+ changed=Address$" "$tmp/hub.log"
 nb ip addr add 192.168.21.2/30 dev wgb
 check "reload: hub -> b on the new address" nh $ping4 -I vrf-core 192.168.21.2

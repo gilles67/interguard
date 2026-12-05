@@ -675,6 +675,7 @@ when a peer is added; Prometheus' `rate()` and `increase()` handle the resets.
 | `interguard_hub_invalid_mac1_packets_total` | counter | handshake messages dropped for an invalid `mac1`: not made with this hub's public key (scans, garbage, a site with a wrong key for the hub) |
 | `interguard_hub_rate_limited_handshakes_total` | counter | handshake messages refused by the per-address rate limiter (only active under load) |
 | `interguard_hub_cookie_replies_sent_total` | counter | cookie replies sent: under load, handshakes must first prove their source address |
+| `interguard_hub_unknown_peer_handshakes_total` | counter | handshake initiations made for the hub's public key by a key that is not one of its peers: a site configured with a wrong key, a peer removed from the hub but not from the site, or a probe |
 | `interguard_hub_under_load_seconds_total` | counter | time spent under load, in seconds: the handshake queue was filling (a flood of handshake messages) |
 | `interguard_hub_under_load` | gauge | 1 while under load |
 | `interguard_peer_receive_bytes_total` | counter | bytes received from the peer |
@@ -795,8 +796,9 @@ nft add element inet antispoof paris_v4 '{ 10.21.0.0/16 }'    # change the set l
 - **One set pair and two rules per interface**, with the interface's full name (Prefix +
   Interface: `w1-paris`, `w2-paris`). Interfaces without rules accept any source.
 - It works the same when the interface is in an overlay VRF: the rule matches the peer
-  interface, not the VRF. The recipe is tested by `tests/hub-netns.sh` on an interface in a
-  VRF.
+  interface, not the VRF. `tests/hub-netns.sh` loads the recipe from this page, as written,
+  on an interface in a VRF, and checks that IPv4 and IPv6 sources outside the sets are
+  dropped and the others pass.
 
 `rp_filter` (reverse path filtering, IPv4 only) is not a good substitute:
 
@@ -810,6 +812,19 @@ nft add element inet antispoof paris_v4 '{ 10.21.0.0/16 }'    # change the set l
 Leave `rp_filter` at `0` or `2` on the peer interfaces and filter with nftables. Linux
 uses the higher of `net.ipv4.conf.all.rp_filter` and the per-interface value, so check
 both (`sysctl -a 2>/dev/null | grep '\.rp_filter'`).
+
+## Files and permissions
+
+| Path | Owner, mode | What |
+| --- | --- | --- |
+| `/etc/interguard/` | root, 700 | configs, keys: `interguard check` warns about a file group or others can read, and about a key file outside this directory |
+| `/run/wireguard/HUB.sock` | root, 700 | the UAPI socket: only root can configure or read a hub (`igctl`, `wg`) |
+| `/run/wireguard/` | root, 755 | |
+| `/run/interguard/` | root, 755 | no secret: `HUB.lock` (644, the hub's PID) and `HUB.reload` (644, the last reload's result) |
+
+The modes under `/run` are those with systemd's default umask (022); a stricter umask
+makes them stricter, never looser. `tests/hub-netns.sh` checks them, and that a non-root
+user cannot connect to the socket.
 
 ## Upgrade
 
@@ -871,7 +886,9 @@ The two sides have not agreed on a session yet. In order:
 1. **Keys.** The site's peer key must be the hub's public key (`cat /etc/interguard/wan1.pub`,
    or the first line of `interguard status wan1`). The hub's `PublicKey` must be the site's
    public key (`wg show` on a site running standard WireGuard). A key copied with a missing character is the most
-   common cause.
+   common cause. If the hub receives initiations from a key it does not know,
+   `interguard_hub_unknown_peer_handshakes_total` (`igctl metrics wan1`) goes up every 5
+   seconds while the site retries: its key, or the hub's `PublicKey` for it, is wrong.
 2. **Who knows whom.** At least one side needs an `Endpoint` that the other can be reached
    at. A site behind NAT must have the hub as its `Endpoint`, with `PersistentKeepalive`.
    With a host name as `Endpoint`, check that it resolved: the journal says

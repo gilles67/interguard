@@ -188,3 +188,69 @@ PersistentKeepalive = 25
 		t.Errorf("output shows key material:\n%s", all)
 	}
 }
+
+// TestSecurityCheckWarnings: interguard check warns about a config file or a
+// key file that group or others can read, and about a key file outside
+// /etc/interguard/; never about a file of mode 600 in its place.
+func TestSecurityCheckWarnings(t *testing.T) {
+	const priv = "rjjnSCfLT/Gz6k1y+hfF1uPCh4PP66c/wcEmsYl8/P8="
+	const psk = "bQqnYKmR7kavybfs3lXxtNSENtnfQGAVJEE3WZ/GyYw="
+	peer := "[Peer]\nPublicKey = q/fHJtlDQ446VMIOXW1kulWKkJ3Q4ulH05MhdL1Bgvs=\nInterface = paris\nPersistentKeepalive = 25\n"
+	for _, tc := range []struct {
+		name       string
+		confMode   os.FileMode
+		keyMode    os.FileMode
+		pskOutside bool
+		inlineKey  bool
+		want       []string // warning parts, "" if none
+	}{
+		{name: "all 600", confMode: 0o600, keyMode: 0o600},
+		{name: "key read by others", confMode: 0o600, keyMode: 0o604, want: []string{"this key file can be read by others (mode 0604)"}},
+		{name: "key read by group", confMode: 0o600, keyMode: 0o640, want: []string{"this key file can be read by group (mode 0640)"}},
+		{name: "key read by all", confMode: 0o600, keyMode: 0o644, want: []string{"this key file can be read by group and others (mode 0644)"}},
+		{name: "config read by others", confMode: 0o604, keyMode: 0o600, want: []string{"the config file can be read by others (mode 0604)"}},
+		{name: "config with an inline key read by group", confMode: 0o640, inlineKey: true,
+			want: []string{"the config file can be read by group (mode 0640)"}},
+		{name: "key file outside the key directory", confMode: 0o600, keyMode: 0o600, pskOutside: true,
+			want: []string{"paris.psk: warning: key file outside "}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, other := t.TempDir(), t.TempDir()
+			oldDir, oldEuid := keyDir, geteuid
+			keyDir, geteuid = dir, os.Geteuid // owner warnings only as root
+			t.Cleanup(func() { keyDir, geteuid = oldDir, oldEuid })
+
+			hub := "[Hub]\nPrivateKeyFile = wan1.key\n"
+			if tc.inlineKey {
+				hub = "[Hub]\nPrivateKey = " + priv + "\n"
+			} else {
+				writeFile(t, filepath.Join(dir, "wan1.key"), priv+"\n", tc.keyMode)
+			}
+			pskDir := dir
+			if tc.pskOutside {
+				pskDir = other
+			}
+			pskFile := filepath.Join(pskDir, "paris.psk")
+			writeFile(t, pskFile, psk+"\n", 0o600)
+			path := filepath.Join(dir, "wan1.conf")
+			writeFile(t, path, hub+peer+"PresharedKeyFile = "+pskFile+"\n", tc.confMode)
+
+			var stdout, stderr bytes.Buffer
+			if code := runCheck([]string{path}, &stdout, &stderr); code != 0 {
+				t.Fatalf("exit %d:\n%s", code, stderr.String())
+			}
+			errs := stderr.String()
+			for _, w := range tc.want {
+				if !strings.Contains(errs, w) {
+					t.Errorf("no warning %q:\n%s", w, errs)
+				}
+			}
+			if n := strings.Count(errs, "warning:"); n != len(tc.want) {
+				t.Errorf("%d warnings, want %d:\n%s", n, len(tc.want), errs)
+			}
+			if all := stdout.String() + errs; strings.Contains(all, priv) || strings.Contains(all, psk) {
+				t.Errorf("output shows key material:\n%s", all)
+			}
+		})
+	}
+}
