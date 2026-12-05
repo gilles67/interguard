@@ -89,8 +89,10 @@ Mesh:
   unnumbered on IPv6 link-local rather than one /31 per tunnel; `PersistentKeepalive` on
   both ends; IP forwarding for transit through a third router; no strict `rp_filter` with
   ECMP over several WANs.
-- `examples/mesh/`: three routers with two WANs each, hub configs, `HUB.env` and FRR
-  configs, taken from the three-router mesh being tested on real routers.
+- `examples/mesh/`: a synthetic example of three routers with two WANs each (12 tunnels,
+  systematic /31 addressing), hub configs, `HUB.env`, FRR configs, systemd-networkd and
+  sysctl files for Debian. The 0.3.0 `mesh` bench scenario loads its FRR files as they
+  are, so the example stays tested.
 - Generating mesh configs from an inventory is left to a separate project.
 
 Observability:
