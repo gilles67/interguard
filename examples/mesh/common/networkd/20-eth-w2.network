@@ -1,0 +1,9 @@
+# Uplink 2 (ISP B), in vrf-wan2. The values are paris's; on the others:
+#   lyon    Address=198.51.100.2/24   nantes  Address=198.51.100.3/24
+[Match]
+Name=eth-w2
+
+[Network]
+VRF=vrf-wan2
+Address=198.51.100.1/24
+Gateway=198.51.100.254

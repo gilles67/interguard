@@ -1,0 +1,12 @@
+# Uplink 1 (ISP A), in vrf-wan1. The values are paris's; on the others:
+#   lyon    Address=192.0.2.2/24      nantes  Address=192.0.2.3/24
+# The gateway is ISP A's router (an example: use what your ISP gives you,
+# or DHCP=yes). The default route goes into vrf-wan1's table only, so the
+# default VRF has no way out through this uplink.
+[Match]
+Name=eth-w1
+
+[Network]
+VRF=vrf-wan1
+Address=192.0.2.1/24
+Gateway=192.0.2.254

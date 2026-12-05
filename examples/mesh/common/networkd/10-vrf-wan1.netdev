@@ -1,0 +1,8 @@
+# VRF of WAN 1 (ISP A): the uplink eth-w1 and hub wan1's UDP socket.
+# Same on every router. Table numbers are arbitrary but unique per router.
+[NetDev]
+Name=vrf-wan1
+Kind=vrf
+
+[VRF]
+Table=101

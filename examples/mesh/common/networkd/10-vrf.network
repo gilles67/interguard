@@ -1,0 +1,3 @@
+# Brings the three VRF devices up; they need no other setting.
+[Match]
+Name=vrf-wan1 vrf-wan2 vrf-core

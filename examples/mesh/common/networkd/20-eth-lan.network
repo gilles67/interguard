@@ -1,0 +1,9 @@
+# The site's LAN, in vrf-core, announced in BGP (network statement of
+# frr.conf). The values are paris's; on the others:
+#   lyon    Address=192.168.2.1/24    nantes  Address=192.168.3.1/24
+[Match]
+Name=eth-lan
+
+[Network]
+VRF=vrf-core
+Address=192.168.1.1/24
