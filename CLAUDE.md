@@ -105,7 +105,14 @@ Landed so far:
   every new message outside `device/`; never log key material
   (`TestLogsHoldNoKeys`). Lines of the inherited wireguard-go code keep their format.
 
-Not done yet: `igctl`. Next steps up to 1.0.0 are in
+- `igctl` (`cmd/igctl/`): second binary. `genkey`/`pubkey`/`genpsk`, `show [--json]`
+  (`hubstate`), `peer add|set|remove` (checked with `config.ParsePeer`, the rules of a
+  `[Peer]` section, then one `set=1` through `hubstate.Set`; `add` writes the peer like
+  the hub does at start, `hub.PeerUAPI`), `reload` (`hubctl.Reload`). Shared with
+  `interguard`: `hubctl/` (hub names, lock and PID, reload client, config path),
+  `buildinfo/` (version output). Exit status 0, 1 error, 2 usage.
+
+Next steps up to 1.0.0 are in
 [`docs/roadmap.md`](docs/roadmap.md).
 
 To pull upstream fixes: `git fetch upstream && git merge upstream/master`, then rewrite any

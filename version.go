@@ -6,10 +6,9 @@
 package main
 
 import (
-	"fmt"
 	"io"
-	"runtime"
-	"runtime/debug"
+
+	"github.com/gilles67/interguard/buildinfo"
 )
 
 // Version, Commit and Date describe the build. Release builds set them with
@@ -26,53 +25,7 @@ var (
 	Date    = ""
 )
 
-// buildCommit returns Commit and Date, or the VCS stamp of the build when
-// they were not set with -ldflags.
-func buildCommit() (commit, date string) {
-	commit, date = Commit, Date
-	if commit != "" {
-		return commit, date
-	}
-	bi, ok := debug.ReadBuildInfo()
-	if !ok {
-		return "", date
-	}
-	modified := false
-	for _, s := range bi.Settings {
-		switch s.Key {
-		case "vcs.revision":
-			commit = s.Value
-		case "vcs.time":
-			if date == "" {
-				date = s.Value
-			}
-		case "vcs.modified":
-			modified = s.Value == "true"
-		}
-	}
-	if len(commit) > 12 {
-		commit = commit[:12]
-	}
-	if commit != "" && modified {
-		commit += "-dirty"
-	}
-	return commit, date
-}
-
 // printVersion implements `interguard version`.
 func printVersion(w io.Writer) {
-	commit, date := buildCommit()
-	unknown := func(s string) string {
-		if s == "" {
-			return "unknown"
-		}
-		return s
-	}
-	fmt.Fprintf(w, "interguard v%s\n", Version)
-	fmt.Fprintf(w, "commit:  %s\n", unknown(commit))
-	fmt.Fprintf(w, "date:    %s\n", unknown(date))
-	fmt.Fprintf(w, "go:      %s %s/%s\n", runtime.Version(), runtime.GOOS, runtime.GOARCH)
-	fmt.Fprintln(w)
-	fmt.Fprintln(w, "InterGuard, a fork of wireguard-go: https://github.com/gilles67/interguard")
-	fmt.Fprintln(w, "Not affiliated with the WireGuard project. See LICENSE and NOTICE.")
+	buildinfo.Print(w, "interguard", Version, Commit, Date)
 }

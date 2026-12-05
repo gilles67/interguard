@@ -79,6 +79,18 @@ func CheckNotRunning(hubName string) error {
 	return f.Close()
 }
 
+// EnvConfigDir overrides the directory of hub config files.
+const EnvConfigDir = "INTERGUARD_CONFIG_DIR"
+
+// ConfigPath is the config file of a hub: /etc/interguard/HUB.conf.
+func ConfigPath(hubName string) string {
+	dir := os.Getenv(EnvConfigDir)
+	if dir == "" {
+		dir = "/etc/interguard"
+	}
+	return filepath.Join(dir, hubName+".conf")
+}
+
 // CheckName checks a hub name, which names its config file and UAPI socket.
 func CheckName(hubName string) error {
 	if hubName == "" || len(hubName) > maxNameLen || strings.ContainsAny(hubName, nameUnsupported) {

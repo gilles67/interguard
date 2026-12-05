@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
 
 	"github.com/gilles67/interguard/config"
 	"github.com/gilles67/interguard/device"
@@ -32,9 +31,7 @@ const (
 	ENV_WG_PROCESS_FOREGROUND = "WG_PROCESS_FOREGROUND"
 
 	// ENV_CONFIG_DIR overrides the directory of hub config files.
-	ENV_CONFIG_DIR   = "INTERGUARD_CONFIG_DIR"
-	defaultConfigDir = "/etc/interguard"
-	configFileSuffix = ".conf"
+	ENV_CONFIG_DIR = hubctl.EnvConfigDir
 )
 
 func printUsage() {
@@ -47,13 +44,7 @@ func printUsage() {
 	fmt.Printf("Set %s to use another directory.\n", ENV_CONFIG_DIR)
 }
 
-func configPath(hubName string) string {
-	dir := os.Getenv(ENV_CONFIG_DIR)
-	if dir == "" {
-		dir = defaultConfigDir
-	}
-	return filepath.Join(dir, hubName+configFileSuffix)
-}
+func configPath(hubName string) string { return hubctl.ConfigPath(hubName) }
 
 func main() {
 	if len(os.Args) == 2 && (os.Args[1] == "version" || os.Args[1] == "--version") {

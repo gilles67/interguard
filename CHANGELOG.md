@@ -9,6 +9,14 @@ All notable changes to InterGuard are listed here. The format follows
 
 ### Added
 
+- **`igctl`**, a second binary in the same packages, so that a hub needs no
+  wireguard-tools: `igctl genkey`, `pubkey`, `genpsk` (same input and output as `wg`);
+  `igctl show [--json] [HUB...]` (keys, endpoints, handshakes, transfer, and per peer its
+  interface, carrier and reason, VRF, MTU and addresses; `--json` is the
+  `interguard status --json` document); `igctl peer add|set|remove HUB ...` to change one
+  peer live, checked with the config file's rules (the change is lost at the next reload
+  or restart unless the file is changed too, and `igctl` says so); `igctl reload HUB`.
+  See `docs/operations.md`, "igctl".
 - **`interguard status --json`**: the state of every running hub (or the ones named) as one
   JSON document, an API from 1.0.0 on (`"schema": 1`, snake_case, RFC 3339 UTC times,
   `null` for absent values, no key material). Documented in `docs/operations.md`, "Status".
@@ -42,6 +50,11 @@ All notable changes to InterGuard are listed here. The format follows
 
 ### Changed
 
+- **The packages no longer suggest `wireguard-tools`**: `igctl` generates keys and shows
+  hubs. `wg` still works on a hub for keys, endpoints and handshakes. The docs and
+  examples use `igctl`.
+- `interguard status` (and `igctl show`) report a stopped hub as
+  `hub wan1 is not running (no socket /var/run/wireguard/wan1.sock)`.
 - **Log format** of InterGuard's own lines (carrier, start, reload, endpoint resolution):
   `LEVEL: message key=value ...` with stable keys (`hub`, `interface`, `peer`, `reason`,
   `error`, `from`, `to`), for example

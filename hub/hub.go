@@ -273,6 +273,15 @@ func writePeer(b *strings.Builder, p *config.Peer) {
 	line("interface_name", p.Interface)
 }
 
+// PeerUAPI returns the UAPI set lines that add the peer p and create its
+// interface, as at start (igctl peer add). An Endpoint given by host name is
+// left out.
+func PeerUAPI(p *config.Peer) string {
+	var b strings.Builder
+	writePeer(&b, p)
+	return b.String()
+}
+
 // resolveEndpoint turns "host:port" into an IP address and port. IPv4
 // addresses are unmapped, so that they use the IPv4 socket.
 func resolveEndpoint(endpoint string, resolve resolveFunc) (netip.AddrPort, error) {

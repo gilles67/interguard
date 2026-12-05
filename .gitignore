@@ -33,8 +33,9 @@ go.work.sum
 # .idea/
 # .vscode/
 
-# Built binary
+# Built binaries
 /interguard
+/igctl
 
 # Release builds (make dist, make package)
 /dist/

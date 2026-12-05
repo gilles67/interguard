@@ -1,0 +1,35 @@
+hub: wan1
+  public key: nBqa9pQZoo82OOXB8+0ZayeIEdcrgbJ1StyINQrVNT8=
+  private key: (hidden)
+  listening port: 51820
+  fwmark: 0x10
+  prefix: w1-
+  overlay vrf: vrf-core
+  wan vrf: vrf-wan1
+  pid: 4242
+
+peer: 0hiBD+5/b2bo+rXTT9i+zBJO43z9f+kps7/YxmICPW4=
+  interface: none
+
+peer: vpLXa2CL958R9k+OOEylQxrDAE0mEfTdeDFsfHxWAyU=
+  interface: w1-lyon
+  carrier: down (nothing received for 1m20s)
+  vrf: vrf-partner
+  mtu: 1420
+  addresses: 10.255.1.2/31, fe80::1/64
+  endpoint: 198.51.100.20:51820
+  persistent keepalive: every 25 seconds
+  dead timeout: 1 minute, 20 seconds
+
+peer: q/fHJtlDQ446VMIOXW1kulWKkJ3Q4ulH05MhdL1Bgvs=
+  interface: w1-paris
+  carrier: up
+  vrf: vrf-core (inherited)
+  mtu: 1380
+  addresses: 10.255.1.0/31
+  preshared key: (hidden)
+  endpoint: 203.0.113.10:51820
+  latest handshake: 3 minutes, 11 seconds ago
+  transfer: 1.20 MiB received, 3.50 KiB sent
+  persistent keepalive: every 25 seconds
+  dead timeout: 1 minute, 20 seconds
