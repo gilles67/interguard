@@ -9,6 +9,7 @@ package hub
 
 import (
 	"errors"
+	"time"
 
 	"github.com/gilles67/interguard/config"
 	"github.com/gilles67/interguard/device"
@@ -28,3 +29,7 @@ func (linkManager) ConfigureLink(string, device.LinkConfig, device.LinkConfig) e
 	return errNotLinux
 }
 func (linkManager) SetLinkUp(string) error { return errNotLinux }
+
+func checkReload(*reloadPlan) error { return errNotLinux }
+
+func waitLinkGone(string, time.Duration) error { return nil }

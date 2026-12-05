@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gilles67/interguard/config"
@@ -23,11 +24,19 @@ import (
 
 // Hub is a running hub.
 type Hub struct {
-	dev *device.Device
+	dev    *device.Device
+	name   string
+	logger *device.Logger
+	infof  func(format string, args ...any)
+
+	reloadMu sync.Mutex     // serializes reloads
+	cfg      *config.Config // the config the hub runs, guarded by reloadMu
 }
 
 // Options configures Start.
 type Options struct {
+	// Name is the hub's name (wan1), for messages.
+	Name string
 	// Logger receives the device logs. Required.
 	Logger *device.Logger
 	// Infof receives state changes worth showing by default, such as carrier
@@ -58,18 +67,94 @@ func Start(cfg *config.Config, opts Options) (*Hub, error) {
 	dev.SetInterfaceManager(newLinkManager(infof))
 	if err := dev.IpcSet(uapi); err != nil {
 		dev.Close() // also closes the TUNs attached so far
-		var ipcErr *device.IPCError
-		if errors.As(err, &ipcErr) {
-			err = ipcErr.Unwrap() // without the "IPC error -22" prefix
-		}
-		return nil, fmt.Errorf("unable to configure device: %w", err)
+		return nil, fmt.Errorf("unable to configure device: %w", unwrapIPC(err))
 	}
 
 	if err := dev.Up(); err != nil {
 		dev.Close()
 		return nil, fmt.Errorf("unable to bring device up: %w", err)
 	}
-	return &Hub{dev: dev}, nil
+	name := opts.Name
+	if name == "" {
+		name = "HUB"
+	}
+	return &Hub{dev: dev, name: name, logger: logger, infof: infof, cfg: cfg}, nil
+}
+
+// unwrapIPC drops the "IPC error -22: " prefix of UAPI errors.
+func unwrapIPC(err error) error {
+	var ipcErr *device.IPCError
+	if errors.As(err, &ipcErr) {
+		return ipcErr.Unwrap()
+	}
+	return err
+}
+
+// Reload brings the running hub to cfg, changing only what differs: other
+// peers keep their interface, session and carrier. It logs each change and
+// returns a one-line summary. Settings that need a restart, or a failed
+// check before any change, make it fail without changing anything. If
+// applying fails halfway, the error says what was applied and what was not.
+// Reloads are serialized.
+func (h *Hub) Reload(cfg *config.Config) (string, error) {
+	h.reloadMu.Lock()
+	defer h.reloadMu.Unlock()
+
+	if fixed := fixedFieldsChanged(h.cfg, cfg); len(fixed) > 0 {
+		return "", fmt.Errorf("%s changed: restart the hub (systemctl restart interguard@%s)", strings.Join(fixed, ", "), h.name)
+	}
+	get, err := h.dev.IpcGet()
+	if err != nil {
+		return "", fmt.Errorf("unable to read the running state: %w", unwrapIPC(err))
+	}
+	run, err := parseRunning(get)
+	if err != nil {
+		return "", err
+	}
+	plan, err := planReload(h.cfg, cfg, run, net.ResolveUDPAddr)
+	if err != nil {
+		return "", fmt.Errorf("%w; nothing changed", err)
+	}
+	if err := checkReload(plan); err != nil {
+		return "", fmt.Errorf("%w; nothing changed", err)
+	}
+
+	for i, a := range plan.actions {
+		if a.uapi != "" {
+			if err := h.dev.IpcSet(a.uapi); err != nil {
+				return "", h.reloadFailed(plan, i, unwrapIPC(err))
+			}
+		}
+		if a.removes != "" {
+			// Free the name before a later step creates it again.
+			if err := waitLinkGone(a.removes, 5*time.Second); err != nil {
+				return "", h.reloadFailed(plan, i, err)
+			}
+		}
+		h.infof("reload: %s", a.desc)
+	}
+	h.cfg = cfg
+	return plan.summary(), nil
+}
+
+// reloadFailed logs which steps of plan were applied (before failed) and
+// which were not, and returns the error to report.
+func (h *Hub) reloadFailed(plan *reloadPlan, failed int, err error) error {
+	n := len(plan.actions)
+	what := plan.actions[failed].desc
+	h.logger.Errorf("Reload failed at step %d of %d (%s): %v", failed+1, n, what, err)
+	for i, a := range plan.actions {
+		state := "applied"
+		switch {
+		case i == failed:
+			state = "FAILED, maybe partly applied"
+		case i > failed:
+			state = "not applied"
+		}
+		h.logger.Errorf("Reload step %d of %d, %s: %s", i+1, n, state, a.desc)
+	}
+	return fmt.Errorf("failed at step %d of %d (%s): %v; %d steps applied, %d not applied (see the log); "+
+		"fix the file and reload again", failed+1, n, what, err, failed, n-failed-1)
 }
 
 // Device returns the hub's device, to serve the UAPI socket.
@@ -103,34 +188,50 @@ func uapiConfig(cfg *config.Config, resolve resolveFunc) (string, error) {
 	line("replace_peers", "true")
 	line("prefix", cfg.Hub.Prefix)
 	line("overlay_vrf", cfg.Hub.OverlayVRF)
-	for _, p := range cfg.Peers {
-		line("public_key", hex.EncodeToString(p.PublicKey[:]))
-		if !p.PresharedKey.IsZero() {
-			line("preshared_key", hex.EncodeToString(p.PresharedKey[:]))
+	for i := range cfg.Peers {
+		if err := writePeer(&b, &cfg.Peers[i], resolve); err != nil {
+			return "", err
 		}
-		if p.Endpoint != "" {
-			ep, err := resolveEndpoint(p.Endpoint, resolve)
-			if err != nil {
-				return "", fmt.Errorf("interface %s: unable to resolve endpoint %s: %w", p.Name, p.Endpoint, err)
-			}
-			line("endpoint", ep.String())
-		}
-		line("persistent_keepalive_interval", fmt.Sprint(p.PersistentKeepalive))
-		line("dead_timeout", fmt.Sprint(int(p.DeadTimeout/time.Second)))
-		line("mtu", fmt.Sprint(p.MTU))
-		for _, a := range p.Addresses {
-			line("address", a.String())
-		}
-		switch {
-		case p.VRFInherited: // no vrf line: the peer is new, so it inherits
-		case p.VRF == "":
-			line("vrf", "off")
-		default:
-			line("vrf", p.VRF)
-		}
-		line("interface_name", p.Interface)
 	}
 	return b.String(), nil
+}
+
+// writePeer writes the UAPI lines that create a peer and its interface.
+// interface_name comes last, so that the interface is created with its MTU,
+// VRF and addresses.
+func writePeer(b *strings.Builder, p *config.Peer, resolve resolveFunc) error {
+	line := func(key, value string) {
+		b.WriteString(key)
+		b.WriteByte('=')
+		b.WriteString(value)
+		b.WriteByte('\n')
+	}
+	line("public_key", hex.EncodeToString(p.PublicKey[:]))
+	if !p.PresharedKey.IsZero() {
+		line("preshared_key", hex.EncodeToString(p.PresharedKey[:]))
+	}
+	if p.Endpoint != "" {
+		ep, err := resolveEndpoint(p.Endpoint, resolve)
+		if err != nil {
+			return fmt.Errorf("interface %s: unable to resolve endpoint %s: %w", p.Name, p.Endpoint, err)
+		}
+		line("endpoint", ep.String())
+	}
+	line("persistent_keepalive_interval", fmt.Sprint(p.PersistentKeepalive))
+	line("dead_timeout", fmt.Sprint(int(p.DeadTimeout/time.Second)))
+	line("mtu", fmt.Sprint(p.MTU))
+	for _, a := range p.Addresses {
+		line("address", a.String())
+	}
+	switch {
+	case p.VRFInherited: // no vrf line: the peer is new, so it inherits
+	case p.VRF == "":
+		line("vrf", "off")
+	default:
+		line("vrf", p.VRF)
+	}
+	line("interface_name", p.Interface)
+	return nil
 }
 
 // resolveEndpoint turns "host:port" into an IP address and port. IPv4

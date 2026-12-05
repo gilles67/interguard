@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/gilles67/interguard/config"
 	"github.com/gilles67/interguard/device"
@@ -185,4 +186,54 @@ func prefixOf(n *net.IPNet) (netip.Prefix, bool) {
 	}
 	ones, _ := n.Mask.Size()
 	return netip.PrefixFrom(ip.Unmap(), ones), true
+}
+
+// checkReload checks, before a reload changes anything, that the VRFs it
+// uses exist and that the interface names it creates are free (or freed by
+// the same reload).
+func checkReload(plan *reloadPlan) error {
+	freed := map[string]bool{}
+	for _, a := range plan.actions {
+		if a.removes != "" {
+			freed[a.removes] = true
+		}
+	}
+	checked := map[string]bool{}
+	for _, a := range plan.actions {
+		for _, v := range a.vrfs {
+			if checked[v] {
+				continue
+			}
+			checked[v] = true
+			link, err := netlink.LinkByName(v)
+			if err != nil {
+				return fmt.Errorf("VRF %s: %w (VRFs are not created by InterGuard)", v, err)
+			}
+			if link.Type() != "vrf" {
+				return fmt.Errorf("%s is a %s link, not a VRF", v, link.Type())
+			}
+		}
+		if a.creates != "" && !freed[a.creates] {
+			if link, err := netlink.LinkByName(a.creates); err == nil {
+				return fmt.Errorf("interface %s (%s) already exists", a.creates, link.Type())
+			}
+		}
+	}
+	return nil
+}
+
+// waitLinkGone waits until the interface name no longer exists.
+func waitLinkGone(name string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		_, err := netlink.LinkByName(name)
+		var notFound netlink.LinkNotFoundError
+		if errors.As(err, &notFound) {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("interface %s still exists %v after its peer was removed", name, timeout)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
