@@ -17,6 +17,9 @@ interguard_hub_rate_limited_handshakes_total{hub="wan1"} 56
 # HELP interguard_hub_cookie_replies_sent_total Cookie replies sent to handshake messages without a valid mac2, under load.
 # TYPE interguard_hub_cookie_replies_sent_total counter
 interguard_hub_cookie_replies_sent_total{hub="wan1"} 78
+# HELP interguard_hub_unknown_peer_handshakes_total Handshake initiations, valid for the hub's key, from a key that is not one of its peers (a site with a wrong key, or a probe).
+# TYPE interguard_hub_unknown_peer_handshakes_total counter
+interguard_hub_unknown_peer_handshakes_total{hub="wan1"} 9
 # HELP interguard_hub_under_load_seconds_total Time spent under load (handshake queue filling), in seconds.
 # TYPE interguard_hub_under_load_seconds_total counter
 interguard_hub_under_load_seconds_total{hub="wan1"} 12.345

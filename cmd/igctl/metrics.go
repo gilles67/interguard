@@ -102,6 +102,10 @@ var metrics = []metric{
 		hub: func(h *hubstate.Hub) (float64, bool) {
 			return hubCounter(h, func(c *hubstate.Counters) float64 { return float64(c.CookieReplies) })
 		}},
+	{name: "interguard_hub_unknown_peer_handshakes_total", typ: "counter", help: "Handshake initiations, valid for the hub's key, from a key that is not one of its peers (a site with a wrong key, or a probe).",
+		hub: func(h *hubstate.Hub) (float64, bool) {
+			return hubCounter(h, func(c *hubstate.Counters) float64 { return float64(c.UnknownPeer) })
+		}},
 	{name: "interguard_hub_under_load_seconds_total", typ: "counter", help: "Time spent under load (handshake queue filling), in seconds.",
 		hub: func(h *hubstate.Hub) (float64, bool) {
 			return hubCounter(h, func(c *hubstate.Counters) float64 { return c.UnderLoad.Seconds() })

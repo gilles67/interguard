@@ -373,6 +373,7 @@ func (device *Device) ConsumeMessageInitiation(msg *MessageInitiation) *Peer {
 
 	peer := device.LookupPeer(peerPK)
 	if peer == nil || !peer.isRunning.Load() {
+		device.countUnknownPeer(peer) // InterGuard
 		return nil
 	}
 

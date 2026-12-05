@@ -51,6 +51,7 @@ type Counters struct {
 	InvalidMAC1   uint64        // handshake messages dropped for an invalid mac1
 	RateLimited   uint64        // handshake messages refused by the rate limiter
 	CookieReplies uint64        // cookie replies sent
+	UnknownPeer   uint64        // handshake initiations from a key that is not a peer (0.3.0)
 	UnderLoad     time.Duration // total time under load
 	UnderLoadNow  bool
 }
@@ -186,6 +187,8 @@ func Parse(name string, r io.Reader) (*Hub, error) {
 				counters().RateLimited = unsigned(value)
 			case "cookie_replies_sent":
 				counters().CookieReplies = unsigned(value)
+			case "unknown_peer_handshakes":
+				counters().UnknownPeer = unsigned(value)
 			case "under_load_seconds":
 				secs, _ := strconv.ParseFloat(value, 64)
 				counters().UnderLoad = time.Duration(secs * float64(time.Second))

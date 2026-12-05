@@ -20,6 +20,7 @@ type deviceCounters struct {
 	invalidMAC1  atomic.Uint64 // handshake messages dropped for an invalid mac1
 	rateLimited  atomic.Uint64 // handshake messages refused by the rate limiter
 	cookieReplys atomic.Uint64 // cookie replies sent (under load, mac2 missing)
+	unknownPeer  atomic.Uint64 // handshake initiations from a key that is not a peer
 
 	// Time spent under load. A period starts when the handshake queue
 	// fills and ends UnderLoadAfterTime after it last did, at
@@ -73,6 +74,16 @@ func (device *Device) underLoadTime(now time.Time) (time.Duration, bool) {
 	return time.Duration(total), until > now.UnixNano()
 }
 
+// countUnknownPeer counts a handshake initiation, valid for our key (mac1),
+// whose sender's static key is not a peer's; peer is what LookupPeer gave.
+// The static key is not authenticated yet at that point: the count is of
+// initiations claiming an unknown key (a site with a wrong key, or a probe).
+func (device *Device) countUnknownPeer(peer *Peer) {
+	if peer == nil {
+		device.counters.unknownPeer.Add(1)
+	}
+}
+
 // countCarrier counts a carrier change of the peer's TUN; first is the
 // initial state set when the TUN is attached, which is not a change.
 func (peer *Peer) countCarrier(up, first bool) {
@@ -91,6 +102,7 @@ func (device *Device) ipcGetCounters(sendf func(format string, args ...any)) {
 	sendf("invalid_mac1_packets=%d", c.invalidMAC1.Load())
 	sendf("rate_limited_handshakes=%d", c.rateLimited.Load())
 	sendf("cookie_replies_sent=%d", c.cookieReplys.Load())
+	sendf("unknown_peer_handshakes=%d", c.unknownPeer.Load())
 	total, now := device.underLoadTime(time.Now())
 	sendf("under_load_seconds=%.3f", total.Seconds())
 	sendf("under_load=%t", now)

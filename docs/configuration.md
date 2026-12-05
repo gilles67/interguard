@@ -396,6 +396,7 @@ interface keys (on a hub):
 | `invalid_mac1_packets` | Handshake messages dropped for an invalid `mac1`: not made with our public key (scans, garbage, a peer with a wrong key for the hub). |
 | `rate_limited_handshakes` | Handshake messages refused by the per-address rate limiter, which only runs under load. |
 | `cookie_replies_sent` | Cookie replies sent: under load, a handshake message without a valid `mac2` is answered with a cookie instead of being processed. |
+| `unknown_peer_handshakes` | Handshake initiations made for the hub's key (valid `mac1`) by a key that is not a peer of the hub: a site with a wrong key, a removed peer, or a probe. The key is not authenticated at that point. |
 | `under_load_seconds` | Total time spent under load, in seconds with 3 decimals. The hub is under load while its handshake queue is filling, and for 1 s after. |
 | `under_load` | `true` while under load now, else `false`. |
 | `prefix` | Interface name prefix, possibly empty. |
