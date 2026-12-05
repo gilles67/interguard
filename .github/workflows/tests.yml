@@ -1,12 +1,42 @@
 # Tests that need root: kernel integration tests, the namespace test, the
-# BGP/BFD bench with FRR (real `ip vrf exec`), and the .deb install test.
-# Started by hand: Actions > Root tests > Run workflow.
+# BGP/BFD bench with FRR (real `ip vrf exec`), and the .deb install test
+# (hardened units, systemd-analyze security). See docs/testing.md.
+#
+# Runs on every push to main, on pull requests that touch the code, the
+# tests, contrib/ or the workflows, every night, and by hand
+# (Actions > Root tests > Run workflow), with a choice of bench scenario.
 name: Root tests
 
 on:
+  push:
+    branches: [main]
+    paths: # keep the same list under pull_request
+      - "**.go"
+      - go.mod
+      - go.sum
+      - Makefile
+      - tests/**
+      - contrib/**
+      - examples/**
+      - .goreleaser.yaml
+      - .github/workflows/**
+  pull_request:
+    paths:
+      - "**.go"
+      - go.mod
+      - go.sum
+      - Makefile
+      - tests/**
+      - contrib/**
+      - examples/**
+      - .goreleaser.yaml
+      - .github/workflows/**
+  schedule:
+    - cron: "43 1 * * *" # 01:43 UTC
   workflow_dispatch:
     inputs:
       scenario:
+        # Keep in sync with the scenarios of tests/bgp/run.sh.
         description: BGP bench scenario
         type: choice
         options: [all, default, vrf, multiwan]
@@ -17,76 +47,122 @@ permissions: {} # each job asks for what it needs
 jobs:
   integration:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod # the version the module declares
       - name: Kernel modules
         run: sudo modprobe vrf && sudo modprobe tun
-      - name: Integration tests (TUN, netlink, carrier, VRF sockets)
+      - name: Integration tests (TUN, netlink, carrier, restores, VRF sockets)
         run: sudo env "PATH=$PATH" "HOME=$HOME" go test -tags integration ./hub ./tun ./conn
 
-  netns-and-bgp:
+  netns:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-
-      # The tests build a standard wireguard-go from upstream for the peers.
+          persist-credentials: false
+      # The test builds a standard wireguard-go from upstream for the peers.
       - name: Fetch upstream wireguard-go
         run: |
           git remote add upstream https://git.zx2c4.com/wireguard-go
           git fetch --no-tags upstream master
-
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod # the version the module declares
+          go-version-file: go.mod
+      - name: Install wireguard-tools and nftables
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y wireguard-tools nftables
+          sudo modprobe vrf
+      - name: Tunnels in network namespaces
+        run: sudo env "PATH=$PATH" "HOME=$HOME" IG_TEST_LOGS="$RUNNER_TEMP/netns-logs" tests/hub-netns.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: netns-logs
+          path: ${{ runner.temp }}/netns-logs
+          retention-days: 14
 
+  # One job per scenario, in parallel.
+  bgp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: ${{ fromJSON((inputs.scenario == '' || inputs.scenario == 'all') && '["default","vrf","multiwan"]' || format('["{0}"]', inputs.scenario)) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch upstream wireguard-go
+        run: |
+          git remote add upstream https://git.zx2c4.com/wireguard-go
+          git fetch --no-tags upstream master
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
       - name: Install wireguard-tools and FRR (deb.frrouting.org)
         run: |
           curl -fsS https://deb.frrouting.org/frr/keys.gpg | sudo tee /usr/share/keyrings/frrouting.gpg >/dev/null
           echo "deb [signed-by=/usr/share/keyrings/frrouting.gpg] https://deb.frrouting.org/frr $(lsb_release -sc) frr-stable" \
             | sudo tee /etc/apt/sources.list.d/frr.list
           sudo apt-get update
-          sudo apt-get install -y wireguard-tools frr frr-pythontools nftables
+          sudo apt-get install -y wireguard-tools frr frr-pythontools
           sudo systemctl disable --now frr
           sudo modprobe vrf
-
-      - name: Tunnels in network namespaces
-        run: sudo env "PATH=$PATH" "HOME=$HOME" tests/hub-netns.sh
-
-      - name: BGP bench (${{ inputs.scenario }})
-        run: sudo env "PATH=$PATH" "HOME=$HOME" tests/bgp/run.sh --scenario "${{ inputs.scenario }}"
-
+      - name: BGP bench (${{ matrix.scenario }})
+        run: sudo env "PATH=$PATH" "HOME=$HOME" tests/bgp/run.sh --scenario "$SCENARIO"
+        env:
+          SCENARIO: ${{ matrix.scenario }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: failure()
         with:
-          name: bgp-logs
+          name: bgp-logs-${{ matrix.scenario }}
           path: /tmp/interguard-bgp-logs
-          retention-days: 7
+          retention-days: 14
 
   package-install:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod # the version the module declares
+          go-version-file: go.mod
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
           version: "~> v2"
           install-only: true
       - run: make package
-      - name: Install the .deb in Debian with systemd
-        run: sudo env "PATH=$PATH" ENGINE=podman tests/package/install-deb.sh
+      # Rootful and privileged: ip vrf exec runs under the hardened unit too.
+      - name: Install the .deb in Debian with systemd (units, exposure scores)
+        run: |
+          sudo env "PATH=$PATH" ENGINE=podman IG_PKG_PRIVILEGED=1 IG_TEST_LOGS="$RUNNER_TEMP/package-logs" \
+            tests/package/install-deb.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: package-logs
+          path: ${{ runner.temp }}/package-logs
+          retention-days: 14

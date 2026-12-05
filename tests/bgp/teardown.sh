@@ -29,6 +29,14 @@ if [[ -d $STATE/logs ]]; then
 	rm -rf "${LOG_DIR:?}/$scenario"
 	mkdir -p "$LOG_DIR/$scenario"
 	cp "$STATE"/logs/* "$LOG_DIR/$scenario/" 2>/dev/null
+	# The state of every namespace, for a failed run.
+	for ns in $(ip netns list | awk '{ print $1 }'); do
+		echo "=== $ns"
+		ip -n "$ns" -d link show
+		ip -n "$ns" addr show
+		ip -n "$ns" route show table all
+		ip -n "$ns" rule show
+	done >"$LOG_DIR/$scenario/ip-state.txt" 2>&1
 fi
 
 for ns in $(ip netns list | awk '{ print $1 }'); do
