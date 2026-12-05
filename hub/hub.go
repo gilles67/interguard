@@ -9,15 +9,16 @@ package hub
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
 	"strings"
+	"time"
 
 	"github.com/gilles67/interguard/config"
 	"github.com/gilles67/interguard/conn"
 	"github.com/gilles67/interguard/device"
-	"github.com/gilles67/interguard/tun"
 )
 
 // Hub is a running hub.
@@ -34,8 +35,9 @@ type Options struct {
 	Infof func(format string, args ...any)
 }
 
-// Start creates the device, configures its key, port and peers, creates and
-// configures one interface per peer, and brings the device up. On error,
+// Start creates the device and configures it through UAPI, the same path as
+// live changes: key, port, peers, and one interface per peer (created by the
+// device's InterfaceManager). Then it brings the device up. On error,
 // everything created so far is removed.
 func Start(cfg *config.Config, opts Options) (*Hub, error) {
 	logger := opts.Logger
@@ -53,18 +55,14 @@ func Start(cfg *config.Config, opts Options) (*Hub, error) {
 	}
 
 	dev := device.NewDevice(nil, conn.NewDefaultBind(), logger)
+	dev.SetInterfaceManager(newLinkManager(infof))
 	if err := dev.IpcSet(uapi); err != nil {
-		dev.Close()
-		return nil, fmt.Errorf("unable to configure device: %w", err)
-	}
-
-	for i := range cfg.Peers {
-		p := &cfg.Peers[i]
-		if err := addInterface(dev, p, infof); err != nil {
-			dev.Close() // also closes the TUNs attached so far
-			return nil, fmt.Errorf("interface %s: %w", p.Name, err)
+		dev.Close() // also closes the TUNs attached so far
+		var ipcErr *device.IPCError
+		if errors.As(err, &ipcErr) {
+			err = ipcErr.Unwrap() // without the "IPC error -22" prefix
 		}
-		logger.Verbosef("Interface %s created", p.Name)
+		return nil, fmt.Errorf("unable to configure device: %w", err)
 	}
 
 	if err := dev.Up(); err != nil {
@@ -72,35 +70,6 @@ func Start(cfg *config.Config, opts Options) (*Hub, error) {
 		return nil, fmt.Errorf("unable to bring device up: %w", err)
 	}
 	return &Hub{dev: dev}, nil
-}
-
-// addInterface creates the peer's TUN, hands it to the device (carrier down),
-// then sets its MTU, VRF and addresses and brings it up. Carrier changes are
-// reported to infof.
-func addInterface(dev *device.Device, p *config.Peer, infof func(string, ...any)) error {
-	peer := dev.LookupPeer(device.NoisePublicKey(p.PublicKey))
-	if peer == nil {
-		return fmt.Errorf("peer %s not found in device", p.PublicKey)
-	}
-	name := p.Name
-	peer.SetCarrierFunc(func(up bool, reason string) {
-		state := "down"
-		if up {
-			state = "up"
-		}
-		infof("%s: carrier %s (%s)", name, state, reason)
-	})
-	peer.SetDeadTimeout(p.DeadTimeout)
-	t, err := tun.CreateTUN(p.Name, p.MTU)
-	if err != nil {
-		return fmt.Errorf("unable to create TUN: %w", err)
-	}
-	if err := peer.AttachTUN(t); err != nil {
-		t.Close()
-		return err
-	}
-	// From here on the device owns t and closes it on error.
-	return configureLink(p)
 }
 
 // Device returns the hub's device, to serve the UAPI socket.
@@ -115,9 +84,10 @@ func (h *Hub) Close() { h.dev.Close() }
 // resolveFunc resolves a "host:port" endpoint, like net.ResolveUDPAddr.
 type resolveFunc func(network, address string) (*net.UDPAddr, error)
 
-// uapiConfig builds the UAPI "set" configuration for the device: everything
-// but the interfaces. Endpoints with a host name are resolved here, since the
-// device only accepts IP addresses.
+// uapiConfig builds the whole UAPI "set" configuration of the hub, its
+// interfaces included. In each peer, interface_name comes last, so that the
+// interface is created with its MTU, VRF and addresses. Endpoints with a host
+// name are resolved here, since the device only accepts IP addresses.
 func uapiConfig(cfg *config.Config, resolve resolveFunc) (string, error) {
 	var b strings.Builder
 	line := func(key, value string) {
@@ -131,6 +101,8 @@ func uapiConfig(cfg *config.Config, resolve resolveFunc) (string, error) {
 	line("listen_port", fmt.Sprint(cfg.Hub.ListenPort))
 	line("fwmark", fmt.Sprint(cfg.Hub.FwMark))
 	line("replace_peers", "true")
+	line("prefix", cfg.Hub.Prefix)
+	line("overlay_vrf", cfg.Hub.OverlayVRF)
 	for _, p := range cfg.Peers {
 		line("public_key", hex.EncodeToString(p.PublicKey[:]))
 		if !p.PresharedKey.IsZero() {
@@ -144,6 +116,19 @@ func uapiConfig(cfg *config.Config, resolve resolveFunc) (string, error) {
 			line("endpoint", ep.String())
 		}
 		line("persistent_keepalive_interval", fmt.Sprint(p.PersistentKeepalive))
+		line("dead_timeout", fmt.Sprint(int(p.DeadTimeout/time.Second)))
+		line("mtu", fmt.Sprint(p.MTU))
+		for _, a := range p.Addresses {
+			line("address", a.String())
+		}
+		switch {
+		case p.VRFInherited: // no vrf line: the peer is new, so it inherits
+		case p.VRF == "":
+			line("vrf", "off")
+		default:
+			line("vrf", p.VRF)
+		}
+		line("interface_name", p.Interface)
 	}
 	return b.String(), nil
 }

@@ -11,10 +11,20 @@ import (
 	"errors"
 
 	"github.com/gilles67/interguard/config"
+	"github.com/gilles67/interguard/device"
+	"github.com/gilles67/interguard/tun"
 )
+
+var errNotLinux = errors.New("InterGuard hubs need Linux")
 
 func checkFreeNames(cfg *config.Config) error { return nil }
 
-func configureLink(p *config.Peer) error {
-	return errors.New("InterGuard hubs need Linux")
+type linkManager struct{}
+
+func newLinkManager(func(string, ...any)) device.InterfaceManager { return linkManager{} }
+
+func (linkManager) CreateTUN(*device.Peer, string, int) (tun.Device, error) { return nil, errNotLinux }
+func (linkManager) ConfigureLink(string, device.LinkConfig, device.LinkConfig) error {
+	return errNotLinux
 }
+func (linkManager) SetLinkUp(string) error { return errNotLinux }

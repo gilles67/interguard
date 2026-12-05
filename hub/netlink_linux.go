@@ -9,9 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/gilles67/interguard/config"
+	"github.com/gilles67/interguard/device"
+	"github.com/gilles67/interguard/tun"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 )
@@ -45,49 +49,140 @@ func checkFreeNames(cfg *config.Config) error {
 	}
 }
 
-// configureLink sets the MTU of a peer interface, enslaves it to its VRF,
-// adds its addresses and brings it up.
-func configureLink(p *config.Peer) error {
-	link, err := netlink.LinkByName(p.Name)
+// linkManager is the device's InterfaceManager on Linux: TUNs, and netlink
+// for their MTU, VRF, addresses and link state.
+type linkManager struct {
+	infof func(format string, args ...any) // carrier changes
+}
+
+func newLinkManager(infof func(string, ...any)) device.InterfaceManager {
+	return &linkManager{infof: infof}
+}
+
+// CreateTUN refuses a taken name, then creates the TUN and reports its
+// carrier changes.
+func (m *linkManager) CreateTUN(peer *device.Peer, name string, mtu int) (tun.Device, error) {
+	link, err := netlink.LinkByName(name)
+	if err == nil {
+		// TUNSETIFF would silently attach to a leftover persistent TUN.
+		return nil, fmt.Errorf("interface %s (%s) already exists", name, link.Type())
+	}
+	var notFound netlink.LinkNotFoundError
+	if !errors.As(err, &notFound) {
+		return nil, fmt.Errorf("unable to check interface %s: %w", name, err)
+	}
+	peer.SetCarrierFunc(func(up bool, reason string) {
+		state := "down"
+		if up {
+			state = "up"
+		}
+		m.infof("%s: carrier %s (%s)", name, state, reason)
+	})
+	t, err := tun.CreateTUN(name, mtu)
+	if err != nil {
+		return nil, fmt.Errorf("unable to create TUN %s: %w", name, err)
+	}
+	return t, nil
+}
+
+// ConfigureLink sets the MTU and VRF of a peer interface and its addresses,
+// changing only what differs. It never recreates the link, so the peer's
+// session and carrier are kept.
+func (m *linkManager) ConfigureLink(name string, from, to device.LinkConfig) error {
+	link, err := netlink.LinkByName(name)
 	if err != nil {
 		return fmt.Errorf("unable to find link: %w", err)
 	}
-	if err := netlink.LinkSetMTU(link, p.MTU); err != nil {
-		return fmt.Errorf("unable to set MTU %d: %w", p.MTU, err)
+	if link.Attrs().MTU != to.MTU {
+		if err := netlink.LinkSetMTU(link, to.MTU); err != nil {
+			return fmt.Errorf("unable to set MTU %d: %w", to.MTU, err)
+		}
 	}
 
-	// Enslave before adding addresses: moving a link into a VRF cycles it,
-	// which may drop its IPv6 addresses.
-	if p.VRF != "" {
-		vrf, err := netlink.LinkByName(p.VRF)
+	// VRF before addresses: moving a link into or out of a VRF cycles it,
+	// which drops its IPv6 addresses. Missing addresses are added below.
+	master := link.Attrs().MasterIndex
+	if to.VRF != "" {
+		vrf, err := netlink.LinkByName(to.VRF)
 		if err != nil {
-			return fmt.Errorf("VRF %s: %w (VRFs are not created by InterGuard)", p.VRF, err)
+			return fmt.Errorf("VRF %s: %w (VRFs are not created by InterGuard)", to.VRF, err)
 		}
 		if vrf.Type() != "vrf" {
-			return fmt.Errorf("%s is a %s link, not a VRF", p.VRF, vrf.Type())
+			return fmt.Errorf("%s is a %s link, not a VRF", to.VRF, vrf.Type())
 		}
-		if err := netlink.LinkSetMasterByIndex(link, vrf.Attrs().Index); err != nil {
-			return fmt.Errorf("unable to enslave to VRF %s: %w", p.VRF, err)
+		if master != vrf.Attrs().Index {
+			if err := netlink.LinkSetMasterByIndex(link, vrf.Attrs().Index); err != nil {
+				return fmt.Errorf("unable to enslave to VRF %s: %w", to.VRF, err)
+			}
+		}
+	} else if master != 0 {
+		if err := netlink.LinkSetNoMaster(link); err != nil {
+			return fmt.Errorf("unable to release from VRF %s: %w", from.VRF, err)
 		}
 	}
 
-	for _, a := range p.Addresses {
-		addr := &netlink.Addr{IPNet: &net.IPNet{
-			IP:   a.Addr().AsSlice(),
-			Mask: net.CIDRMask(a.Bits(), a.Addr().BitLen()),
-		}}
-		if a.Addr().Is6() {
-			// A point-to-point tunnel has no duplicates to detect; skipping
-			// DAD makes the address usable right away (BGP over link-local).
-			addr.Flags = unix.IFA_F_NODAD
+	have, err := netlink.AddrList(link, netlink.FAMILY_ALL)
+	if err != nil {
+		return fmt.Errorf("unable to list addresses: %w", err)
+	}
+	present := make(map[netip.Prefix]bool, len(have))
+	for _, a := range have {
+		if p, ok := prefixOf(a.IPNet); ok {
+			present[p] = true
 		}
-		if err := netlink.AddrAdd(link, addr); err != nil {
+	}
+	for _, a := range from.Addresses {
+		if !slices.Contains(to.Addresses, a) && present[a] {
+			if err := netlink.AddrDel(link, linkAddr(a)); err != nil {
+				return fmt.Errorf("unable to remove address %s: %w", a, err)
+			}
+		}
+	}
+	for _, a := range to.Addresses {
+		if present[a] {
+			continue
+		}
+		if err := netlink.AddrAdd(link, linkAddr(a)); err != nil {
 			return fmt.Errorf("unable to add address %s: %w", a, err)
 		}
 	}
+	return nil
+}
 
+// SetLinkUp brings a peer interface up.
+func (m *linkManager) SetLinkUp(name string) error {
+	link, err := netlink.LinkByName(name)
+	if err != nil {
+		return fmt.Errorf("unable to find link: %w", err)
+	}
 	if err := netlink.LinkSetUp(link); err != nil {
 		return fmt.Errorf("unable to bring link up: %w", err)
 	}
 	return nil
+}
+
+func linkAddr(a netip.Prefix) *netlink.Addr {
+	addr := &netlink.Addr{IPNet: &net.IPNet{
+		IP:   a.Addr().AsSlice(),
+		Mask: net.CIDRMask(a.Bits(), a.Addr().BitLen()),
+	}}
+	if a.Addr().Is6() {
+		// A point-to-point tunnel has no duplicates to detect; skipping
+		// DAD makes the address usable right away (BGP over link-local).
+		addr.Flags = unix.IFA_F_NODAD
+	}
+	return addr
+}
+
+// prefixOf converts a netlink address to a prefix that keeps its host bits.
+func prefixOf(n *net.IPNet) (netip.Prefix, bool) {
+	if n == nil {
+		return netip.Prefix{}, false
+	}
+	ip, ok := netip.AddrFromSlice(n.IP)
+	if !ok {
+		return netip.Prefix{}, false
+	}
+	ones, _ := n.Mask.Size()
+	return netip.PrefixFrom(ip.Unmap(), ones), true
 }

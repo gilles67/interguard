@@ -52,8 +52,16 @@ Landed so far:
 - `device/peer_tun.go`: one TUN per peer (`Peer.AttachTUN`), accepting any source address,
   hooked into `send.go` / `receive.go` / `removePeerLocked` with a few lines each. A
   device may have no device-level TUN (`NewDevice(nil, ...)`).
-- `hub/`: starts a hub from a `config.Config` (UAPI for keys and peers, TUN + netlink for
-  each interface).
+- `hub/`: starts a hub from a `config.Config` by sending it as one UAPI `set=1`, interfaces
+  included; `hub/netlink_linux.go` is the device's `InterfaceManager` (TUN creation,
+  netlink for MTU, VRF, addresses, link up).
+- UAPI `set=1` extension keys (`device/uapi_interguard.go`, hooked into the `default:`
+  cases of `device/uapi.go`): `prefix`, `overlay_vrf`, and per peer `interface_name`, `mtu`,
+  `replace_addresses`, `address`, `vrf`, `dead_timeout`, applied live without recreating
+  the interface. `device/` keeps the wanted state and calls the manager
+  (`Device.SetInterfaceManager`); without one the keys are `EINVAL`. `get=1` reports them.
+  Lock order: `device.state` before `device.ipcMutex`; under the IPC lock use
+  `attachTUNLocked`, not `AttachTUN`.
 - `main.go`: `interguard [-f] HUB-NAME` runs the hub from `/etc/interguard/HUB-NAME.conf`.
 
 - `device/peer_carrier.go`: carrier of each peer TUN (`TUNSETCARRIER`, `tun/carrier_linux.go`)
@@ -76,7 +84,7 @@ Landed so far:
   Actions in `.github/workflows/` (`ci.yml`, `release.yml` with draft releases, manual
   `tests.yml` for root tests), `tests/package/install-deb.sh`.
 
-Not done yet: UAPI set extension keys, `igctl`. Next steps up to 1.0.0 are in
+Not done yet: `igctl`, live reload. Next steps up to 1.0.0 are in
 [`docs/roadmap.md`](docs/roadmap.md).
 
 To pull upstream fixes: `git fetch upstream && git merge upstream/master`, then rewrite any
@@ -123,10 +131,10 @@ What InterGuard changes:
 4. **Carrier**: `TUNSETCARRIER` follows handshake / session state.
 5. **Config**: a wg-quick-like file where `[Interface]` is renamed `[Hub]`
    (`PrivateKey` or `PrivateKeyFile`, `ListenPort`, `Prefix`, `FwMark`, `OverlayVRF`), and
-   `igctl`. UAPI gains
-   device key `prefix=` and per-peer keys `interface_name=`, `mtu=`,
-   `address=`, `vrf=`. `get=1` output stays compatible so `wg show` keeps
-   working for keys, endpoints and handshakes.
+   `igctl`. UAPI gains device keys `prefix=`, `overlay_vrf=` and per-peer keys
+   `interface_name=`, `mtu=`, `replace_addresses=`, `address=`, `vrf=`, `dead_timeout=`.
+   `get=1` output stays compatible so `wg show` keeps working for keys, endpoints and
+   handshakes.
 6. **VRFs**: underlay, no config key: the hub is launched in its WAN VRF with
    `ip vrf exec <vrf> interguard ...`, so its UDP socket lives there; overlay, each peer interface is enslaved to its `VRF` (or the hub's `OverlayVRF`) via netlink, with addresses, MTU and link up
    done by the daemon. VRFs themselves are managed by the administrator.

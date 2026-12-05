@@ -9,6 +9,13 @@ All notable changes to InterGuard are listed here. The format follows
 
 ### Added
 
+- **UAPI `set=1` extension keys**, applied live without recreating the interface, so the
+  peer keeps its session, carrier and BGP session: device keys `prefix` and `overlay_vrf`
+  (moves every interface that inherits it), peer keys `interface_name` (creates the
+  interface of a new peer), `mtu`, `replace_addresses`, `address`, `vrf` (`off`, a name, or
+  empty to inherit) and `dead_timeout`. `get=1` reports them after the standard keys, so
+  `wg show` and `wg showconf` keep working. The hub now starts by sending its whole config
+  file through the same path. See `docs/configuration.md`, "UAPI extensions".
 - **`OverlayVRF`** in `[Hub]`: default overlay VRF (where BGP runs) of every peer interface
   of the hub. `VRF` in `[Peer]` overrides it, and `VRF = off` keeps one interface out of
   any VRF; a VRF named `off` is therefore not allowed. `interguard check` prints the VRF

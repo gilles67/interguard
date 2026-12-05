@@ -1,8 +1,7 @@
 # Configuration (draft)
 
-Status: draft. The config file and `interguard check` are implemented, and the daemon
-reads the file. The UAPI extension keys below are not implemented yet. Key names may still
-change.
+Status: draft. The config file, `interguard check` and the UAPI extension keys are
+implemented. Key names may still change before 1.0.0.
 
 ## Concepts
 
@@ -277,39 +276,94 @@ Rules besides those in the tables above:
 
 ## UAPI extensions
 
-The standard wireguard-go UAPI (`set=1` / `get=1`) is kept, with new keys.
+The standard wireguard-go UAPI (`set=1` / `get=1` on `/run/wireguard/HUB.sock`) is kept,
+with new keys. Everything the config file sets can also be set through them, live: the hub
+itself starts this way, by sending its whole config file as one `set=1` transaction.
 
-Device level (before any `public_key=` line):
+### `set=1`
 
-| Key | Value |
+Device level (before the first `public_key=` line):
+
+| Key | Value and behaviour |
 | --- | --- |
-| `prefix` | Prefix for peer interface names. |
+| `prefix` | Interface name prefix. Accepted while no peer has an interface, or when equal to the current value; otherwise an error (changing it needs a restart). |
+| `overlay_vrf` | Default overlay VRF of the peer interfaces, empty for none (`off` is refused). Changing it moves every interface whose VRF is inherited, at once. |
 
 Peer level (after a `public_key=` line):
 
+| Key | Value and behaviour |
+| --- | --- |
+| `interface_name` | Name without the prefix (`paris` for `w1-paris`). On a peer without an interface: creates it, with the `mtu`, `address` and `vrf` given so far, attaches it (carrier down) and brings it up. The same name again: no change. Another name: an error; to rename, remove the peer and add it again. |
+| `mtu` | Interface MTU, 68 to 65535. Default 1420. Changed live. |
+| `replace_addresses` | `true`: drop the addresses set so far, like `replace_allowed_ips`. |
+| `address` | Adds one address with prefix length (`169.254.10.1/30`, `fe80::1/64`); repeatable. |
+| `vrf` | Overlay VRF. `off`: no VRF. Empty value: inherit `overlay_vrf` again. Absent: unchanged. |
+| `dead_timeout` | Seconds without receiving from the peer before its carrier goes down; `0` for off. |
+
+`remove=true` deletes the peer's interface with the peer, as before.
+
+Keys given before `interface_name` are recorded and used when it creates the interface.
+After it, each key is applied to the running interface right away, without recreating it:
+the peer keeps its session and its carrier, so the BGP session over it stays up. Moving an
+interface into or out of a VRF keeps its addresses (the hub adds back the IPv6 addresses
+the kernel drops when the link moves).
+
+A transaction is applied line by line, as in wireguard-go: an error stops it, and the lines
+before it stay applied. The reply is `errno=-22` (`EINVAL`, as for any invalid key), and
+the hub logs the error with the peer, the key and the value:
+
+```
+ERROR: (wan1) ... IPC error -22: peer(q/fH…Bgvs): interface_name=other: the interface is w1-paris: renaming is not supported (remove the peer and add it again)
+```
+
+A change that fails while it is applied (a missing VRF, an address the kernel refuses) is
+still recorded, and the interface may be partly changed: send the key again, once fixed,
+to apply it. The interface is never left half created: if `interface_name` fails, nothing
+is created.
+
+In the code, these keys go to an interface manager that the hub sets on its device
+(`device.SetInterfaceManager`); a device without one, as in plain wireguard-go, answers
+`errno=-22` to all of them but `dead_timeout`.
+
+Example: move `w1-paris` out of the overlay VRF and give it a new address, live:
+
+```sh
+printf 'set=1\npublic_key=%s\nvrf=off\nreplace_addresses=true\naddress=10.255.9.0/31\n\n' \
+    "$(echo q/fHJtlDQ446VMIOXW1kulWKkJ3Q4ulH05MhdL1Bgvs= | base64 -d | od -An -tx1 | tr -d ' \n')" \
+  | socat - UNIX-CONNECT:/run/wireguard/wan1.sock
+```
+
+`igctl` (planned for 0.2.0) will do this without hex keys. Live changes are not written to
+the config file: a restart or a reload goes back to the file.
+
+### `get=1`
+
+`get=1` output stays compatible with `wg show` and `wg showconf`: the new keys come after
+the standard ones, and `wg` ignores them.
+
+Device level, after `fwmark`:
+
 | Key | Value |
 | --- | --- |
-| `interface_name` | Interface name, without the prefix. |
+| `prefix` | Interface name prefix, possibly empty. |
+| `overlay_vrf` | Default overlay VRF, empty for none. |
+
+Per peer with its own interface, after the standard keys:
+
+| Key | Value |
+| --- | --- |
+| `interface_name` | Full interface name, e.g. `w1-paris` (unlike `set=1`, with the prefix). |
+| `carrier` | `up` or `down`. |
+| `carrier_reason` | Why, e.g. `handshake completed`, `nothing received for 1m20s`. |
 | `mtu` | Interface MTU. |
-| `address` | One address with prefix length; repeatable. |
-| `vrf` | Overlay VRF name, empty to detach. |
+| `address` | One line per address. |
+| `vrf` | The VRF the interface is in, inherited or not; empty for none. |
+| `vrf_inherited` | `true` when the VRF follows `overlay_vrf`, `false` when set for this peer (`vrf=` with a name or `off`). |
+| `dead_timeout` | In seconds, `0` for off. |
 
 The standard `allowed_ip` key is still accepted and shown by `get=1`, but a peer with its
 own interface ignores it: it accepts any source address and sends everything written to
 its interface.
-
-`get=1` output stays compatible with `wg show`; the new keys are appended.
-
-Implemented so far: `get=1` adds, after the standard keys of each peer that has its own
-interface (`wg` ignores them):
-
-| Key | Value |
-| --- | --- |
-| `interface_name` | Full interface name, e.g. `w1-paris`. |
-| `carrier` | `up` or `down`. |
-| `carrier_reason` | Why, e.g. `handshake completed`, `nothing received for 1m20s`. |
-
-The `set=1` keys above are not implemented yet.
 
 ## Status
 

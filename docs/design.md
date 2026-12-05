@@ -102,9 +102,12 @@ uplink fails.
 - The wg-quick `[Interface]` section is renamed `[Hub]`, since it no longer
   describes an interface but the shared UDP side. It gains `Prefix`, and in 0.2.0
   `OverlayVRF` (default overlay VRF of the peer interfaces) and `PrivateKeyFile`.
-- UAPI extended with device key `prefix=` and per-peer keys
-  `interface_name=`, `mtu=`, `address=`, `vrf=`. See
-  [configuration.md](configuration.md).
+- UAPI extended with device keys `prefix=`, `overlay_vrf=` and per-peer keys
+  `interface_name=`, `mtu=`, `replace_addresses=`, `address=`, `vrf=`, `dead_timeout=`,
+  applied live (done in 0.2.0). `device/` parses them and keeps the wanted state; an
+  `InterfaceManager` set by `hub/` does the TUN and netlink work, so `device/` stays free of
+  netlink. The hub starts by sending its whole config as one `set=1`, so creating an
+  interface at startup and live is the same code. See [configuration.md](configuration.md).
 - `wg setconf` / `wg set` do not know these keys. Hence a small `igctl` tool and/or a config
   file read by the daemon. `wg show` stays usable for keys, endpoints and handshakes because
   `get=1` output stays compatible.
@@ -124,8 +127,8 @@ uplink fails.
 2. TUN per peer and removal of the AllowedIPs lookup on send and receive; adapt unit tests
    (`device_test.go` uses `tuntest`). **Done** (`device/peer_tun.go`, `Peer.AttachTUN`;
    peers without their own TUN keep the upstream behaviour).
-3. Per-peer UAPI keys, `prefix`, and a daemon without a global TUN. **Daemon done**
-   (`hub/`, `main.go`); UAPI keys to do.
+3. Per-peer UAPI keys, `prefix`, and a daemon without a global TUN. **Done** (`hub/`,
+   `main.go`, `device/uapi_interguard.go`, 0.2.0).
 4. Carrier handling tied to handshake state. **Done** (`device/peer_carrier.go`,
    `tun/carrier_linux.go`, `DeadTimeout`, `interguard status`).
 5. Netlink: addresses, MTU, overlay VRF. **Done** (`hub/netlink_linux.go`).

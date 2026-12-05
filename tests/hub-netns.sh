@@ -33,7 +33,8 @@
 #
 # Without arguments, interguard is built from this tree and wireguard-go from
 # the upstream/master branch (git remote "upstream"). Needs Go, wg (from
-# wireguard-tools), ip and ping; nft (nftables) is optional. Run as root, or as a normal user if user
+# wireguard-tools), ip, ping, and socat or python3 (to talk to the UAPI
+# socket); nft (nftables) is optional. Run as root, or as a normal user if user
 # namespaces are enabled: the script then re-executes itself with
 # `unshare -Urnm`, so nothing on the host is touched.
 
@@ -87,6 +88,35 @@ nb() { ip netns exec "$nsb" "$@"; }
 ping4="ping -4 -c 3 -i 0.2 -W 2"
 ping6="ping -6 -c 3 -i 0.2 -W 2"
 link_exists() { nh ip link show "$1" >/dev/null 2>&1; }
+# uapi HUB: sends stdin, a UAPI request ending with a blank line, to the
+# hub's socket and prints the reply.
+uapi() {
+	local sock=/run/wireguard/$1.sock
+	if command -v socat >/dev/null; then
+		socat - "UNIX-CONNECT:$sock"
+	else
+		python3 -c '
+import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.connect(sys.argv[1])
+s.sendall(sys.stdin.buffer.read())
+reply = b""
+while not reply.endswith(b"\n\n"):
+    chunk = s.recv(65536)
+    if not chunk:
+        break
+    reply += chunk
+sys.stdout.buffer.write(reply)
+' "$sock"
+	fi
+}
+# uapi_set HUB LINE...: one set=1 transaction; fails unless errno=0.
+uapi_set() {
+	local hub=$1
+	shift
+	{ echo set=1; printf '%s\n' "$@"; echo; } | uapi "$hub" | grep -qx 'errno=0'
+}
+key_hex() { base64 -d <"$1" | od -An -tx1 | tr -d ' \n'; }
 # LOWER_UP is the carrier flag; NO-CARRIER is shown when it is off.
 has_carrier() { ip -n "$nsh" link show "$1" | grep -q LOWER_UP; }
 wait_secs() { # wait_secs SECONDS COMMAND...
@@ -234,6 +264,11 @@ check "IPv6 link-local b -> hub" nb $ping6 fe80::1%wgb
 check "interguard status shows t-a up" sh -c "'$interguard' status $hub | grep -E '^  t-a +up '"
 check "interguard status lists every hub" sh -c "'$interguard' status | grep -q 'hub $hub'"
 check "wg show still works" wg show "$hub"
+check "wg show lists both peers" sh -c "wg show '$hub' peers | wc -l | grep -qx 2"
+check "wg showconf still works" sh -c "wg showconf '$hub' | grep -q '^ListenPort = 51820'"
+printf 'get=1\n\n' | uapi "$hub" >"$tmp/get.out"
+check "get=1 shows prefix and overlay_vrf" sh -c "grep -qx 'prefix=t-' '$tmp/get.out' && grep -qx 'overlay_vrf=vrf-core' '$tmp/get.out'"
+check "get=1 shows t-b's VRF as inherited" sh -c "grep -A8 '^interface_name=t-b' '$tmp/get.out' | grep -qx 'vrf_inherited=true'"
 
 # Cut a's underlay: t-a loses carrier within its dead timeout, t-b keeps it.
 start=$(now)
@@ -307,6 +342,40 @@ fi
 wg set "$hub" peer "$(cat "$tmp/a.pub")" remove
 check "removing peer a deletes t-a" wait_for eval '! link_exists t-a'
 check "t-b still works" nh $ping4 -I vrf-core 192.168.20.2
+
+# Live changes through the UAPI socket: the interface, its session and its
+# carrier stay; only what changed is applied.
+b_key=$(key_hex "$tmp/b.pub")
+b_index=$(nh cat /sys/class/net/t-b/ifindex)
+b_carrier_logs=$(grep -c "t-b: carrier" "$tmp/hub.log")
+check "UAPI: replace t-b's addresses" uapi_set "$hub" "public_key=$b_key" replace_addresses=true \
+	address=192.168.30.1/30 address=fe80::1/64
+nb ip addr add 192.168.30.2/30 dev wgb
+check "new address: hub -> b" nh $ping4 -I vrf-core 192.168.30.2
+check "new address: b -> hub" nb $ping4 192.168.30.1
+check_not "old address removed" sh -c "ip -n $nsh addr show t-b | grep -q 192.168.20.1"
+check "UAPI: take t-b out of any VRF" uapi_set "$hub" "public_key=$b_key" vrf=off
+check "t-b in no VRF: ping from the main table" nh $ping4 192.168.30.2
+check "t-b kept its IPv6 address" nh $ping6 fe80::2%t-b
+check "UAPI: t-b inherits vrf-core again" uapi_set "$hub" "public_key=$b_key" vrf=
+check "t-b back in vrf-core" sh -c "ip -n $nsh -d link show t-b | grep -q 'vrf_slave table 100'"
+check "ping in vrf-core again" nh $ping4 -I vrf-core 192.168.30.2
+check "UAPI: live MTU change" uapi_set "$hub" "public_key=$b_key" mtu=1380
+check "t-b has MTU 1380" sh -c "ip -n $nsh link show t-b | grep -q 'mtu 1380'"
+check "t-b was never recreated" test "$(nh cat /sys/class/net/t-b/ifindex)" = "$b_index"
+check "t-b kept its carrier" has_carrier t-b
+check "no carrier change logged for t-b" test "$(grep -c "t-b: carrier" "$tmp/hub.log")" = "$b_carrier_logs"
+check_not "UAPI: renaming refused" uapi_set "$hub" "public_key=$b_key" interface_name=other
+check "UAPI error names the peer and key" grep -q "interface_name=other: the interface is t-b: renaming is not supported" "$tmp/hub.log"
+
+# A new peer with its interface, through UAPI only.
+c_key=$(wg genkey | wg pubkey >"$tmp/c.pub" && key_hex "$tmp/c.pub")
+check "UAPI: add a peer with its interface" uapi_set "$hub" "public_key=$c_key" address=192.168.40.1/30 \
+	vrf=off interface_name=c
+check "t-c created, up, without carrier" sh -c "ip -n $nsh link show t-c | grep -q 'NO-CARRIER.*UP'"
+check "t-c has its address" sh -c "ip -n $nsh addr show t-c | grep -q 192.168.40.1/30"
+check "UAPI: remove it" uapi_set "$hub" "public_key=$c_key" remove=true
+check "removing the peer deletes t-c" wait_for eval '! link_exists t-c'
 
 # Stopping the hub deletes the remaining interfaces.
 kill "$hub_pid"
