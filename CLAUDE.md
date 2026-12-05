@@ -69,7 +69,9 @@ Landed so far:
 
 - `device/peer_carrier.go`: carrier of each peer TUN (`TUNSETCARRIER`, `tun/carrier_linux.go`)
   follows the session and `DeadTimeout`; changes are logged as `INFO: carrier up|down` lines. UAPI get adds
-  `interface_name`, `carrier`, `carrier_reason`.
+  `interface_name`, `carrier`, `carrier_reason`. The carrier goroutine compares with a
+  sample taken at attach time (`startCarrier`), never when it first runs: on a loaded
+  machine it may start after the first handshake (`TestCarrierLateRoutine`).
 - `interguard status [--json] [HUB-NAME...]` (`status.go`): per-peer state from the UAPI
   socket (`hubstate`), and each hub's WAN VRF (`hubstate/vrf.go`, from the hub process's
   cgroup).

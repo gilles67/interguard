@@ -5,6 +5,20 @@ All notable changes to InterGuard are listed here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0.0, a minor version
 (0.2.0) may change the config file or the command line; the changelog says how.
 
+## [Unreleased]
+
+### Fixed
+
+- **Carrier stuck down after the first handshake on a loaded machine.** The carrier of a
+  peer interface is driven by a goroutine started when the interface is created; it took
+  its starting point (bytes received, last handshake) when it first ran, not when the
+  interface was created. When it first ran after the first handshake, as can happen on a
+  busy router, that handshake counted as old: with a `DeadTimeout` the carrier stayed down
+  until the peer sent something more, and without one it came up with the reason
+  `receiving on the current session` instead of `handshake completed`. The starting point
+  is now taken when the interface is created, and a new session key also counts as a new
+  handshake. Seen as an intermittent failure of `TestCarrierDeadTimeout` in CI.
+
 ## [0.2.0] - 2026-12-05
 
 Live changes and control: config changes apply with `systemctl reload`, `igctl` replaces

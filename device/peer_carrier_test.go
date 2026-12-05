@@ -168,3 +168,49 @@ func TestCarrierUAPIGet(t *testing.T) {
 		t.Errorf("standard device reports carrier:\n%s", got)
 	}
 }
+
+// TestCarrierLateRoutine: on a loaded machine, the carrier goroutine may
+// first run after the first handshake. That handshake must still bring the
+// carrier up, with a dead timeout too. The hook holds every carrier goroutine
+// back until the handshake is done (the CI failure of TestCarrierDeadTimeout
+// on a two-CPU runner, made deterministic).
+func TestCarrierLateRoutine(t *testing.T) {
+	fastCarrier(t)
+	release := make(chan struct{})
+	testHookCarrierStart = func() { <-release }
+	t.Cleanup(func() { testHookCarrierStart = nil })
+	var once sync.Once
+	releaseAll := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(releaseAll) // before the hub closes (cleanups run last first)
+
+	h := genHub(t)
+	expectCarrier(t, h, 0, false, "waiting") // set by AttachTUN itself
+	h.hubPeers[0].SetDeadTimeout(300 * time.Millisecond)
+	transit(t, h.hubTUNs[0], h.remoteTUNs[0], tuntest.Ping(remoteIP, hubIP))
+
+	releaseAll() // the goroutines run only now, after the handshake
+	expectCarrier(t, h, 0, true, "handshake completed")
+}
+
+func TestCarrierStep(t *testing.T) {
+	k1, k2 := new(Keypair), new(Keypair)
+	for _, tc := range []struct {
+		name                   string
+		last, cur              carrierSample
+		received, newHandshake bool
+	}{
+		{"nothing", carrierSample{rx: 10, handshake: 5, keypair: k1}, carrierSample{rx: 10, handshake: 5, keypair: k1}, false, false},
+		{"data", carrierSample{rx: 10, handshake: 5, keypair: k1}, carrierSample{rx: 50, handshake: 5, keypair: k1}, true, false},
+		{"handshake time", carrierSample{rx: 10, handshake: 5, keypair: k1}, carrierSample{rx: 10, handshake: 6, keypair: k1}, true, true},
+		// The keypair is set before the handshake time is stored: a check in
+		// between sees the new session first.
+		{"new keypair, time not stored yet", carrierSample{rx: 0}, carrierSample{rx: 92, keypair: k1}, true, true},
+		{"rekey", carrierSample{rx: 10, handshake: 5, keypair: k1}, carrierSample{rx: 10, handshake: 5, keypair: k2}, true, true},
+		{"keypair cleared", carrierSample{rx: 10, handshake: 5, keypair: k1}, carrierSample{rx: 10, handshake: 5}, false, false},
+	} {
+		received, newHandshake := carrierStep(tc.last, tc.cur)
+		if received != tc.received || newHandshake != tc.newHandshake {
+			t.Errorf("%s: received %v, new handshake %v; want %v, %v", tc.name, received, newHandshake, tc.received, tc.newHandshake)
+		}
+	}
+}

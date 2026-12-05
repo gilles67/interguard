@@ -90,14 +90,47 @@ func (peer *Peer) kickCarrier() {
 }
 
 // startCarrier sets the carrier down and starts the carrier goroutine. It is
-// called by AttachTUN, with the device IPC lock held.
+// called by AttachTUN, with the device IPC lock held. The goroutine compares
+// with the state sampled here, at attach time, not when it first runs: on a
+// loaded machine it may first run after the first handshake, which must
+// still count as new.
 func (peer *Peer) startCarrier(t tun.Device) {
 	run := &carrierRun{kick: make(chan struct{}, 1), done: make(chan struct{})}
 	peer.iface.carrier.run.Store(run)
 	peer.applyCarrier(t, false, "waiting for a handshake")
+	base := peer.carrierSample()
 	peer.device.state.stopping.Add(1)
-	go peer.routineCarrier(t, run)
+	go peer.routineCarrier(t, run, base)
 }
+
+// carrierSample is what the carrier goroutine compares from one check to the
+// next.
+type carrierSample struct {
+	rx        uint64   // peer.rxBytes
+	handshake int64    // peer.lastHandshakeNano
+	keypair   *Keypair // the current keypair, nil: none
+}
+
+func (peer *Peer) carrierSample() carrierSample {
+	peer.keypairs.RLock()
+	kp := peer.keypairs.current
+	peer.keypairs.RUnlock()
+	return carrierSample{rx: peer.rxBytes.Load(), handshake: peer.lastHandshakeNano.Load(), keypair: kp}
+}
+
+// carrierStep compares a sample with the previous one. A new current keypair
+// is a completed handshake as well as a new handshake time: the keypair is
+// set before the time is stored, and a check may fall in between. A
+// handshake is a reception too, even if rxBytes is updated a bit later
+// (responder side).
+func carrierStep(last, cur carrierSample) (received, newHandshake bool) {
+	newHandshake = cur.handshake != last.handshake || (cur.keypair != nil && cur.keypair != last.keypair)
+	return newHandshake || cur.rx != last.rx, newHandshake
+}
+
+// testHookCarrierStart, if set, runs when a carrier goroutine starts. Tests
+// use it to delay the goroutine as a loaded machine would.
+var testHookCarrierStart func()
 
 // stopCarrier stops the carrier goroutine. It is called by closeTUN.
 func (peer *Peer) stopCarrier() {
@@ -106,13 +139,14 @@ func (peer *Peer) stopCarrier() {
 	}
 }
 
-func (peer *Peer) routineCarrier(t tun.Device, run *carrierRun) {
+func (peer *Peer) routineCarrier(t tun.Device, run *carrierRun, last carrierSample) {
 	defer peer.device.state.stopping.Done()
+	if testHookCarrierStart != nil {
+		testHookCarrierStart()
+	}
 
 	ticker := time.NewTicker(carrierCheckInterval)
 	defer ticker.Stop()
-	lastRx := peer.rxBytes.Load()
-	lastHandshake := peer.lastHandshakeNano.Load()
 	var lastRxTime time.Time // zero: nothing received yet
 
 	for {
@@ -123,29 +157,22 @@ func (peer *Peer) routineCarrier(t tun.Device, run *carrierRun) {
 		case <-run.kick:
 		}
 		now := time.Now()
-		if rx := peer.rxBytes.Load(); rx != lastRx {
-			lastRx, lastRxTime = rx, now
+		cur := peer.carrierSample()
+		received, newHandshake := carrierStep(last, cur)
+		if received {
+			lastRxTime = now
 		}
-		// A completed handshake is a reception too, even if rxBytes is
-		// updated a bit later (responder side).
-		hs := peer.lastHandshakeNano.Load()
-		newHandshake := hs != lastHandshake
-		if newHandshake {
-			lastHandshake, lastRxTime = hs, now
-		}
-		up, reason := peer.carrierWanted(now, lastRxTime, newHandshake)
+		last = cur
+		up, reason := peer.carrierWanted(now, cur.keypair, lastRxTime, newHandshake)
 		peer.applyCarrier(t, up, reason)
 	}
 }
 
-// carrierWanted decides the carrier state.
-func (peer *Peer) carrierWanted(now, lastRx time.Time, newHandshake bool) (bool, string) {
+// carrierWanted decides the carrier state; kp is the current keypair.
+func (peer *Peer) carrierWanted(now time.Time, kp *Keypair, lastRx time.Time, newHandshake bool) (bool, string) {
 	if !peer.isRunning.Load() {
 		return false, "hub is down"
 	}
-	peer.keypairs.RLock()
-	kp := peer.keypairs.current
-	peer.keypairs.RUnlock()
 	if kp == nil {
 		return false, "waiting for a handshake"
 	}
