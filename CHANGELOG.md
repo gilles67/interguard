@@ -9,6 +9,18 @@ All notable changes to InterGuard are listed here. The format follows
 
 ### Added
 
+- **Prometheus metrics**, served outside the hubs (which run in their WAN VRF):
+  `igctl metrics [--output FILE] [HUB...]` for the node_exporter textfile collector, and
+  `igctl exporter` (HTTP `/metrics`, `127.0.0.1:10064` by default), run by the new
+  `interguard-exporter.service` with `/etc/interguard/exporter.env` (`LISTEN`, `MGMT_VRF`
+  for `ip vrf exec`, `HUBS`), shipped but not enabled. Per hub: `interguard_hub_up`,
+  invalid `mac1` packets, rate-limited handshakes, cookie replies, time under load; per
+  peer: bytes, last handshake, carrier state and changes, handshakes without answer. See
+  `docs/operations.md`, "Metrics", with example alert rules.
+- **Counters in UAPI `get=1`** (ignored by `wg`): device keys `invalid_mac1_packets`,
+  `rate_limited_handshakes`, `cookie_replies_sent`, `under_load_seconds`, `under_load`;
+  peer keys `handshake_timeouts`, `carrier_up_changes`, `carrier_down_changes`
+  (`docs/configuration.md`).
 - **`igctl`**, a second binary in the same packages, so that a hub needs no
   wireguard-tools: `igctl genkey`, `pubkey`, `genpsk` (same input and output as `wg`);
   `igctl show [--json] [HUB...]` (keys, endpoints, handshakes, transfer, and per peer its

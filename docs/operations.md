@@ -41,8 +41,9 @@ dnf install ./interguard-0.1.0-1.x86_64.rpm     # or .aarch64.rpm
 | `/usr/bin/interguard` | the daemon, and `check`, `status`, `reload`, `version` |
 | `/usr/bin/igctl` | keys, state and live changes of running hubs (see [igctl](#igctl)) |
 | `/usr/lib/systemd/system/interguard@.service` | the systemd template, one instance per hub (on Debian, `/lib/systemd/system` is the same directory) |
+| `/usr/lib/systemd/system/interguard-exporter.service` | the Prometheus exporter, not enabled (see [Metrics](#metrics)) |
 | `/etc/interguard/` | configuration, mode 700 (it holds private keys) |
-| `/etc/interguard/hub.conf.example`, `hub.env.example` | commented examples to copy |
+| `/etc/interguard/hub.conf.example`, `hub.env.example`, `exporter.env.example` | commented examples to copy |
 | `/usr/share/doc/interguard/` | these docs, `examples/multi-wan/`, `NOTICE`, the license |
 
 Installing **starts nothing**: no hub runs until you enable one.
@@ -55,7 +56,7 @@ examples:
 ```sh
 tar xzf interguard_0.1.0_linux_amd64.tar.gz
 install -m 755 interguard igctl /usr/bin/
-install -m 644 contrib/systemd/interguard@.service /etc/systemd/system/
+install -m 644 contrib/systemd/interguard@.service contrib/systemd/interguard-exporter.service /etc/systemd/system/
 install -d -m 700 /etc/interguard
 systemctl daemon-reload
 ```
@@ -390,6 +391,8 @@ the hubs through their UAPI sockets (`/var/run/wireguard/HUB.sock`), as root.
 | `igctl show [--json] [HUB...]` | the running hubs, all by default |
 | `igctl peer add\|set\|remove HUB ...` | change one peer live |
 | `igctl reload HUB` | the same as `interguard reload HUB` |
+| `igctl metrics [--output FILE] [HUB...]` | Prometheus metrics, for the textfile collector (see [Metrics](#metrics)) |
+| `igctl exporter [--listen ADDR:PORT] [HUB...]` | the same over HTTP, at `/metrics` |
 | `igctl version`, `igctl help [COMMAND]`, `igctl COMMAND --help` | |
 
 Exit status: 0 success, 1 error (a hub not running, a value refused), 2 wrong usage
@@ -493,6 +496,169 @@ igctl peer remove wan1 --interface nice
 
 `wg set`, `wg show` and `wg showconf` still work on a hub for keys, endpoints and
 handshakes, but they know nothing of interfaces, carrier or VRFs.
+
+## Metrics
+
+The hubs keep counters (handshake abuse, time under load, carrier changes, handshakes
+without answer) and report them, with bytes and handshake times, through their UAPI
+sockets. `igctl` turns them into Prometheus metrics. The hubs serve no HTTP themselves:
+each runs in its WAN VRF, where a TCP socket would be reachable from the WAN side only.
+
+Two ways to get them into Prometheus:
+
+- **`igctl exporter`**, an HTTP server with `/metrics`, run by
+  `interguard-exporter.service`. It reads the hubs at each scrape, nothing is cached.
+- **`igctl metrics`**, for the node_exporter textfile collector, run by a timer.
+
+### The exporter
+
+```sh
+cp /etc/interguard/exporter.env.example /etc/interguard/exporter.env   # optional
+systemctl enable --now interguard-exporter
+curl -s http://127.0.0.1:10064/metrics | grep interguard_hub_up
+```
+
+`/etc/interguard/exporter.env`:
+
+| Variable | Default | What |
+| --- | --- | --- |
+| `LISTEN` | `127.0.0.1:10064` | address and port of `/metrics` |
+| `MGMT_VRF` | none | start with `ip vrf exec $MGMT_VRF`, so that the exporter is reachable from the management VRF; with `LISTEN=0.0.0.0:10064`, from that VRF only |
+| `HUBS` | every hub found | hubs to export, separated by spaces (`HUBS="wan1 wan2"`) |
+
+- The port, 10064, follows the
+  [Prometheus default port allocations](https://github.com/prometheus/prometheus/wiki/Default-port-allocations):
+  the 9100-9999 range has no free port left, and the exporters outside it are numbered
+  from 10001 on without a gap up to 10063.
+- The exporter has no TLS and no authentication: keep it on `127.0.0.1`, in a management
+  VRF, or behind a reverse proxy.
+- It runs as root, to reach the hubs' sockets, but **without any capability** (`setpriv`
+  empties the bounding set after `ip vrf exec`), in a read-only file system.
+- Without `HUBS`, it exports every hub found: running (UAPI socket), or run since boot
+  (lock file in `/run/interguard`). A hub that stopped stays visible as
+  `interguard_hub_up 0` until the next boot. Set `HUBS` so that a hub that never started
+  shows too.
+
+Prometheus side:
+
+```yaml
+scrape_configs:
+  - job_name: interguard
+    static_configs:
+      - targets: ["router1.example.net:10064"]
+```
+
+### The textfile collector
+
+`igctl metrics --output FILE` writes the same metrics to a file, through a temporary file
+renamed over it, so that node_exporter never reads half a file. A timer every 15 s:
+
+```ini
+# /etc/systemd/system/interguard-metrics.service
+[Unit]
+Description=InterGuard metrics for the node_exporter textfile collector
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/igctl metrics --output /var/lib/prometheus/node-exporter/interguard.prom
+```
+
+```ini
+# /etc/systemd/system/interguard-metrics.timer
+[Unit]
+Description=InterGuard metrics every 15 s
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=15s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
+```
+
+```sh
+systemctl daemon-reload
+systemctl enable --now interguard-metrics.timer
+```
+
+node_exporter must run with `--collector.textfile.directory=/var/lib/prometheus/node-exporter`
+(the default of Debian's `prometheus-node-exporter`).
+
+### Metric list
+
+Labels: `hub` on every metric; `interface` (empty for a peer without its own interface)
+and `peer` (public key) on per-peer metrics. Counters start at 0 when the hub starts, or
+when a peer is added; Prometheus' `rate()` and `increase()` handle the resets.
+
+| Metric | Type | What |
+| --- | --- | --- |
+| `interguard_hub_up` | gauge | 1 if the hub answers on its UAPI socket, 0 if not (stopped, or not responding) |
+| `interguard_hub_info` | gauge | always 1; labels `public_key`, `wan_vrf`, `overlay_vrf`, `prefix`, `listen_port` |
+| `interguard_hub_peers` | gauge | number of peers |
+| `interguard_hub_invalid_mac1_packets_total` | counter | handshake messages dropped for an invalid `mac1`: not made with this hub's public key (scans, garbage, a site with a wrong key for the hub) |
+| `interguard_hub_rate_limited_handshakes_total` | counter | handshake messages refused by the per-address rate limiter (only active under load) |
+| `interguard_hub_cookie_replies_sent_total` | counter | cookie replies sent: under load, handshakes must first prove their source address |
+| `interguard_hub_under_load_seconds_total` | counter | time spent under load, in seconds: the handshake queue was filling (a flood of handshake messages) |
+| `interguard_hub_under_load` | gauge | 1 while under load |
+| `interguard_peer_receive_bytes_total` | counter | bytes received from the peer |
+| `interguard_peer_transmit_bytes_total` | counter | bytes sent to the peer |
+| `interguard_peer_last_handshake_timestamp_seconds` | gauge | Unix time of the last handshake, 0 if none yet |
+| `interguard_peer_handshake_timeouts_total` | counter | handshake initiations to the peer that got no answer within 5 s |
+| `interguard_peer_carrier_up` | gauge | 1 if the peer's interface has carrier (the tunnel works); only for peers with an interface |
+| `interguard_peer_carrier_up_changes_total` | counter | times the carrier went up |
+| `interguard_peer_carrier_down_changes_total` | counter | times the carrier went down (not counting the initial down when the interface is created) |
+
+"Under load" is wireguard-go's defense against handshake floods: while it lasts, a
+handshake is only processed if it carries a cookie proving its source address, and each
+address is rate limited. A site with a valid key still gets through, a few seconds later.
+The counters show such attacks on the UDP port, so they can be alerted on.
+
+### Alert rules
+
+Examples, to adapt (thresholds, durations, labels):
+
+```yaml
+groups:
+  - name: interguard
+    rules:
+      - alert: InterGuardHubDown
+        expr: interguard_hub_up == 0
+        for: 1m
+        annotations:
+          summary: "Hub {{ $labels.hub }} is not running"
+      - alert: InterGuardCarrierDown
+        expr: interguard_peer_carrier_up == 0
+        for: 2m
+        annotations:
+          summary: "{{ $labels.interface }} on hub {{ $labels.hub }} has no carrier"
+      - alert: InterGuardNoHandshake
+        # Sessions are renewed every 2 minutes while traffic flows (keepalives
+        # included); also fires for a peer that never had a handshake.
+        expr: time() - interguard_peer_last_handshake_timestamp_seconds > 10 * 60
+        for: 1m
+        annotations:
+          summary: "No handshake with {{ $labels.interface }} on hub {{ $labels.hub }} for 10 minutes"
+      - alert: InterGuardCarrierFlapping
+        expr: increase(interguard_peer_carrier_down_changes_total[1h]) > 5
+        annotations:
+          summary: "{{ $labels.interface }} on hub {{ $labels.hub }} went down {{ $value }} times in an hour"
+      - alert: InterGuardInvalidPackets
+        expr: rate(interguard_hub_invalid_mac1_packets_total[5m]) > 10
+        for: 5m
+        annotations:
+          summary: "Hub {{ $labels.hub }} receives {{ $value }} invalid handshake messages/s"
+      - alert: InterGuardHandshakesRateLimited
+        expr: rate(interguard_hub_rate_limited_handshakes_total[5m]) > 1
+        for: 5m
+        annotations:
+          summary: "Hub {{ $labels.hub }} rate limits {{ $value }} handshakes/s"
+      - alert: InterGuardUnderLoad
+        # increase() also catches load periods shorter than the scrape interval.
+        expr: increase(interguard_hub_under_load_seconds_total[5m]) > 0
+        annotations:
+          summary: "Hub {{ $labels.hub }} was under handshake load for {{ $value }} s in 5 minutes"
+```
 
 ## Anti-spoofing
 

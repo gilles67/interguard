@@ -111,6 +111,12 @@ Landed so far:
   the hub does at start, `hub.PeerUAPI`), `reload` (`hubctl.Reload`). Shared with
   `interguard`: `hubctl/` (hub names, lock and PID, reload client, config path),
   `buildinfo/` (version output). Exit status 0, 1 error, 2 usage.
+- Metrics: atomic counters in `device/counters.go` (one-line hooks in `receive.go`,
+  `send.go`, `timers.go`, `device.go`), reported by `get=1`, parsed by `hubstate`;
+  `igctl metrics` / `igctl exporter` (`cmd/igctl/metrics.go`, `exporter.go`) write the
+  Prometheus text format themselves (no dependency; golden test). The hub serves no HTTP
+  (it runs in its WAN VRF). `contrib/systemd/interguard-exporter.service` runs the
+  exporter with no capability (`setpriv` after `ip vrf exec`). Port 10064.
 
 Next steps up to 1.0.0 are in
 [`docs/roadmap.md`](docs/roadmap.md).
