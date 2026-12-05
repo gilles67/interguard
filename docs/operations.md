@@ -15,7 +15,7 @@ Download the package for your architecture (`amd64` or `arm64`) and the checksum
 [releases page](https://github.com/gilles67/interguard/releases), check them, then install:
 
 ```sh
-VERSION=0.1.0
+VERSION=0.2.0
 ARCH=$(dpkg --print-architecture)          # amd64 or arm64
 base=https://github.com/gilles67/interguard/releases/download/v$VERSION
 curl -fLO "$base/interguard_${VERSION}_${ARCH}.deb"
@@ -31,7 +31,7 @@ changes running hubs. `wireguard-tools` is not needed.
 ### Fedora, RHEL: .rpm package
 
 ```sh
-dnf install ./interguard-0.1.0-1.x86_64.rpm     # or .aarch64.rpm
+dnf install ./interguard-0.2.0-1.x86_64.rpm     # or .aarch64.rpm
 ```
 
 ### What the package installs
@@ -54,7 +54,7 @@ The release also has a tarball per architecture with a static binary, the unit a
 examples:
 
 ```sh
-tar xzf interguard_0.1.0_linux_amd64.tar.gz
+tar xzf interguard_0.2.0_linux_amd64.tar.gz
 install -m 755 interguard igctl /usr/bin/
 install -m 644 contrib/systemd/interguard@.service contrib/systemd/interguard-exporter.service /etc/systemd/system/
 install -d -m 700 /etc/interguard

@@ -8,11 +8,12 @@ A fork of [wireguard-go](https://git.zx2c4.com/wireguard-go) with **one network 
 per peer on a single UDP port**. No AllowedIPs filtering, VRF-ready, built for BGP and
 dynamic routing.
 
-> Status: first release, 0.1.0. A hub with one interface per peer runs under systemd, with
-> carrier following the tunnel state, one hub per WAN uplink, and is tested against
-> standard WireGuard peers with FRR (BGP, BFD). Interfaces are set up from the config file
-> only. `igctl` (used below for keys) and live changes come with the next version, 0.2.0;
-> with 0.1.0, use `wg genkey` / `wg pubkey`. See the [CHANGELOG](CHANGELOG.md).
+> Status: 0.2.0. A hub with one interface per peer runs under systemd, with carrier
+> following the tunnel state, one hub per WAN uplink, and is tested against standard
+> WireGuard peers with FRR (BGP, BFD). Config changes apply live (`systemctl reload`),
+> `igctl` generates keys, shows and changes running hubs, and Prometheus metrics are
+> served outside the hubs. Before 1.0, a minor version may change the config file: see the
+> [CHANGELOG](CHANGELOG.md), "Upgrading".
 
 ## Why
 
@@ -30,7 +31,8 @@ separate interface for each peer:
   decides which interface, and therefore which peer, a packet goes to;
 - carrier is down until the peer has a valid handshake, so BGP/BFD react to tunnel loss.
 
-The wire protocol is unchanged: remote peers run standard WireGuard.
+The wire protocol is unchanged: remote peers run standard WireGuard, or InterGuard when
+every router of a mesh runs it.
 
 ## Multi-WAN routers
 
@@ -50,7 +52,7 @@ On Debian or Ubuntu (amd64 or arm64), from the
 [releases page](https://github.com/gilles67/interguard/releases):
 
 ```sh
-apt install ./interguard_0.1.0_amd64.deb      # also installs iproute2
+apt install ./interguard_0.2.0_amd64.deb      # also installs iproute2 (and igctl)
 interguard version
 ```
 
@@ -87,6 +89,9 @@ interguard status wan1
 igctl show wan1             # details per peer: carrier, VRF, addresses, handshakes
 journalctl -u interguard@wan1 -f
 ```
+
+Add or change a site later: edit `wan1.conf`, then `systemctl reload interguard@wan1`. Only
+what changed is applied; the other sites keep their tunnel and BGP session.
 
 The site runs a standard WireGuard interface with the hub as its only peer and
 `AllowedIPs = 0.0.0.0/0, ::/0`. Installation from the .rpm or the tarball, logs, upgrades

@@ -20,7 +20,7 @@ import (
 // keeps the Version below and takes Commit and Date from the VCS stamp that
 // Go embeds in the binary.
 var (
-	Version = "0.1.0-dev"
+	Version = "0.2.0-dev"
 	Commit  = ""
 	Date    = ""
 )

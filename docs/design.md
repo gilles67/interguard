@@ -134,23 +134,25 @@ uplink fails.
 5. Netlink: addresses, MTU, overlay VRF. **Done** (`hub/netlink_linux.go`).
 6. `igctl` / config file with `[Hub]`. **Done** (`config/`, `cmd/igctl/`).
 7. Linux integration test: namespaces, two hubs in two WAN VRFs, two remote peers,
-   FRR running BGP on each interface, failover when one WAN goes down. **Partly done**:
+   FRR running BGP on each interface, failover when one WAN goes down. **Done**:
    `tests/hub-netns.sh` (one hub, two wireguard-go peers, ping, VRF, any source accepted
    and the nftables anti-spoofing recipe, peer removal) and `tests/bgp/` (one hub, two FRR sites, eBGP + BFD, failover when a site
    goes down, also with the peer interfaces in a VRF), and the `multiwan` scenario: two hubs
    in two WAN VRFs, two sites over both WANs, failover from WAN 1 to WAN 2 and back; see
-   [testing.md](testing.md) and [multi-wan.md](multi-wan.md). **Done.**
+   [testing.md](testing.md) and [multi-wan.md](multi-wan.md). A `mesh` scenario follows in
+   0.3.0.
 8. Packaging and first release (0.1.0): static binaries, .deb/.rpm, systemd unit, CI and
    draft releases on GitHub. **Done** ([operations.md](operations.md)).
 
-The plan from 0.1.0 to a stable 1.0.0 (live reload, `igctl`, robustness, performance,
-freeze) is in [roadmap.md](roadmap.md).
+The plan from 0.1.0 to a stable 1.0.0 is in [roadmap.md](roadmap.md): 0.2.0 (live reload,
+`igctl`, metrics, mesh guide) is done; robustness, performance and the 1.0 freeze follow.
 
 ## Caveats
 
 - Compatibility: the remote side can stay a standard WireGuard (kernel or wireguard-go). It
   only needs `AllowedIPs = 0.0.0.0/0, ::/0` for the hub key on a dedicated
-  interface. The wire protocol is unchanged.
+  interface. The wire protocol is unchanged. Both sides can also run InterGuard
+  ([mesh.md](mesh.md)).
 - Performance: parallel encryption and Linux TUN GSO/GRO are kept, so no regression is
   expected; wireguard-go is still slower than the kernel module.
 - Within one hub, each peer needs a unique public key. With one hub per

@@ -21,7 +21,7 @@ import (
 // Version, Commit and Date describe the build; release builds set them with
 // -ldflags, as for interguard (see the Makefile).
 var (
-	Version = "0.1.0-dev"
+	Version = "0.2.0-dev"
 	Commit  = ""
 	Date    = ""
 )

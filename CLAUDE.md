@@ -33,10 +33,12 @@ device, send or receive paths.
 
 ## Repository status
 
-Early stage. Upstream wireguard-go has been imported with its full history (remote
+0.2.0 (live reload, `igctl`, metrics, mesh guide); next is 0.3.0, robustness (see
+`docs/roadmap.md`). Upstream wireguard-go has been imported with its full history (remote
 `upstream`, https://git.zx2c4.com/wireguard-go, merged at `b3bc704`), the Go module renamed
 to `github.com/gilles67/interguard` and the binary to `interguard`. The plan is in
-`docs/design.md` ("Implementation plan"). Keep this file up to date as packages land.
+`docs/roadmap.md` (`docs/design.md`, "Implementation plan", for the first steps). Keep this
+file up to date as packages land.
 
 Landed so far:
 
@@ -48,7 +50,8 @@ Landed so far:
 - `interguard check <file>` (`check.go`): validates a config file and prints the interfaces
   it would create, with their effective VRF and the hub's WAN VRF. Warns (exit status still
   0) on overlay VRF = WAN VRF, on config and key file modes and owners, and on key files
-  outside `/etc/interguard/`. Example file: `examples/wan1.conf`.
+  outside `/etc/interguard/`. Example file: `examples/wan1.conf`; every hub config of
+  `examples/` must load (`examples_test.go`).
 - `device/peer_tun.go`: one TUN per peer (`Peer.AttachTUN`), accepting any source address,
   hooked into `send.go` / `receive.go` / `removePeerLocked` with a few lines each. A
   device may have no device-level TUN (`NewDevice(nil, ...)`).
@@ -67,8 +70,9 @@ Landed so far:
 - `device/peer_carrier.go`: carrier of each peer TUN (`TUNSETCARRIER`, `tun/carrier_linux.go`)
   follows the session and `DeadTimeout`; changes are logged as `INFO: carrier up|down` lines. UAPI get adds
   `interface_name`, `carrier`, `carrier_reason`.
-- `interguard status [HUB-NAME...]` (`status.go`): per-peer state from the UAPI socket, and
-  each hub's WAN VRF (`vrfident.go`, from the hub process's cgroup).
+- `interguard status [--json] [HUB-NAME...]` (`status.go`): per-peer state from the UAPI
+  socket (`hubstate`), and each hub's WAN VRF (`hubstate/vrf.go`, from the hub process's
+  cgroup).
 - Multi-WAN: one process per hub, run with `ip vrf exec` by
   `contrib/systemd/interguard@.service` (`WAN_VRF` in `/etc/interguard/HUB.env`); a lock per
   hub (`hubctl/lock.go`, `/run/interguard/HUB.lock`); a hub refuses taken interface names
@@ -99,7 +103,7 @@ Landed so far:
 - `hubstate/`: reads a hub's state from its UAPI socket (`get=1`) into Go structs, dropping
   private and preshared keys while parsing; `hubstate.JSON` is the documented JSON
   (`schema: 1`, golden test in `hubstate/testdata/`). `interguard status [--json]` uses it;
-  `igctl show` and the metrics will too. WAN VRF and PID of a hub: `hubstate/vrf.go`.
+  `igctl show` and the metrics use it too. WAN VRF and PID of a hub: `hubstate/vrf.go`.
 - `iglog/`: InterGuard's own log lines, `LEVEL: message key=value` with stable keys (`hub`,
   `interface`, `peer` = 8 base64 characters, `reason`, `error`, `from`, `to`). Use it for
   every new message outside `device/`; never log key material

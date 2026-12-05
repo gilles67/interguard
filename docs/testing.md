@@ -242,14 +242,19 @@ wireguard-go that we keep as upstream has it. Our own packages get every check.
 container that runs systemd (podman, rootless is fine, or docker), and checks what an
 administrator sees:
 
-- `iproute2` comes with the package, `interguard version` works, the binary is static;
+- `iproute2` comes with the package, `wireguard-tools` is not needed, `interguard version`
+  and `igctl version` work, both binaries are static;
 - `systemctl cat interguard@` and `systemd-analyze verify` on the unit;
 - `/etc/interguard` is mode 700 with the examples as conffiles, and nothing started;
-- a hub made from the packaged example starts with `systemctl enable --now`, creates its
-  interface, answers `interguard status`, logs to the journal, and removes its interface on
-  stop (without a WAN VRF: `ip vrf exec` cannot run in a container);
+- a hub made from the packaged example, with keys from `igctl genkey`, starts with
+  `systemctl enable --now`, creates its interface, answers `interguard status` and
+  `igctl show`, logs to the journal, and removes its interface on stop (without a WAN VRF:
+  `ip vrf exec` cannot run in a container);
+- `interguard-exporter.service` is not enabled by the install, passes `systemd-analyze
+  verify`, serves the hub's metrics once started, and runs `igctl` without any
+  capability; `igctl metrics` works;
 - reinstalling leaves the hub running and prints the restart command; `apt remove` stops
-  it and keeps the config; `apt purge` removes its enable link.
+  the hub and the exporter and keeps the config; `apt purge` removes their enable links.
 
 `IMAGE=debian:bookworm-slim tests/package/install-deb.sh` tries another release.
 

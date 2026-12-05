@@ -28,7 +28,7 @@ export GIT_CEILING_DIRECTORIES := $(realpath $(CURDIR)/..)
 
 # Version, commit and commit date, injected into the binary (see version.go).
 GIT_TAG := $(shell git describe --tags --match 'v[0-9]*' --dirty 2>/dev/null)
-VERSION ?= $(patsubst v%,%,$(or $(GIT_TAG),v0.1.0-dev))
+VERSION ?= $(patsubst v%,%,$(or $(GIT_TAG),v0.2.0-dev))
 COMMIT := $(shell git rev-parse --short=12 HEAD 2>/dev/null)$(shell git diff --quiet HEAD 2>/dev/null || echo -dirty)
 DATE := $(shell TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ 2>/dev/null)
 
