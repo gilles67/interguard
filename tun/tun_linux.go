@@ -145,6 +145,17 @@ func (tun *NativeTun) routineNetlinkListener() {
 			}
 		}
 		if err != nil {
+			if errors.Is(err, unix.ENOBUFS) {
+				// InterGuard: the socket overflowed and lost messages, but
+				// still works (with one TUN per peer, every link event of
+				// the namespace reaches every TUN). Keep listening, and have
+				// the MTU read again in case its event was lost.
+				select {
+				case tun.events <- EventMTUUpdate:
+				default:
+				}
+				continue
+			}
 			tun.errors <- fmt.Errorf("failed to receive netlink message: %w", err)
 			return
 		}
