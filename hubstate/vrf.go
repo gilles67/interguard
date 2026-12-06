@@ -8,15 +8,13 @@
 package hubstate
 
 import (
-	"bytes"
 	"fmt"
 	"os"
 	"strings"
 )
 
-// envBenchBindDevice is read by test builds of the conn package (build tag
-// interguard_bench), which bind sockets to that device like ip vrf exec.
-const envBenchBindDevice = "INTERGUARD_BENCH_BIND_DEVICE"
+// benchProcessVRF is set in bench builds only (vrf_bench.go).
+var benchProcessVRF func(pid int) string
 
 // ProcessVRF returns the VRF whose routing the sockets of process pid follow,
 // or "" for the default VRF. ip vrf exec runs a process in the cgroup
@@ -27,13 +25,9 @@ func ProcessVRF(pid int) string {
 			return vrf
 		}
 	}
-	// Test builds of the BGP bench emulate ip vrf exec with a variable.
-	if b, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid)); err == nil {
-		for _, kv := range bytes.Split(b, []byte{0}) {
-			if v, ok := strings.CutPrefix(string(kv), envBenchBindDevice+"="); ok {
-				return v
-			}
-		}
+	// Bench builds emulate ip vrf exec with a variable (vrf_bench.go).
+	if benchProcessVRF != nil {
+		return benchProcessVRF(pid)
 	}
 	return ""
 }
