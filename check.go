@@ -72,7 +72,7 @@ func printProblems(w io.Writer, file string, problems []config.Problem) {
 	}
 }
 
-// keyDir is where key files belong: the AppArmor profile planned for 0.3.0
+// keyDir is where key files belong: the AppArmor profile of the package
 // only allows the hub to read this directory.
 var keyDir = "/etc/interguard"
 
@@ -99,7 +99,7 @@ func fileWarnings(cfg *config.Config, confPath string) []string {
 		if isKey {
 			abs, err := filepath.Abs(path)
 			if err == nil && !strings.HasPrefix(abs, keyDir+"/") {
-				out = append(out, fmt.Sprintf("%s: warning: key file outside %s/: the AppArmor profile planned for InterGuard 0.3.0 will only let the hub read that directory",
+				out = append(out, fmt.Sprintf("%s: warning: key file outside %s/: the hub's AppArmor profile (usr.bin.interguard) only lets it read key files there",
 					path, keyDir))
 			}
 		}

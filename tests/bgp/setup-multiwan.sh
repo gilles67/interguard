@@ -126,7 +126,8 @@ EOF
 		done
 	} >"$STATE/interguard/wan$w.conf"
 	chmod 600 "$STATE/interguard/wan$w.conf"
-	"$INTERGUARD" check "$STATE/interguard/wan$w.conf" >/dev/null
+	"$INTERGUARD" check "$STATE/interguard/wan$w.conf" >>"$STATE/logs/check.log" 2>&1 ||
+		die "interguard check failed, see $STATE/logs/check.log" # warns about key files outside /etc/interguard: expected here
 
 	if [[ ${IG_BENCH_REAL_ROOT:-} == 1 ]]; then
 		vrf_exec=(ip vrf exec "vrf-wan$w")

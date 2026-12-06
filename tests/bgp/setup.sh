@@ -98,7 +98,8 @@ EOF
 	done
 } >"$STATE/interguard/hub.conf"
 chmod 600 "$STATE/interguard/hub.conf" # it holds the private key
-"$INTERGUARD" check "$STATE/interguard/hub.conf" >/dev/null
+"$INTERGUARD" check "$STATE/interguard/hub.conf" >>"$STATE/logs/check.log" 2>&1 ||
+	die "interguard check failed, see $STATE/logs/check.log" # warns about key files outside /etc/interguard: expected here
 
 INTERGUARD_CONFIG_DIR=$STATE/interguard LOG_LEVEL=verbose \
 	ip netns exec hub "$INTERGUARD" -f hub >>"$STATE/logs/hub-interguard.log" 2>&1 &

@@ -309,8 +309,8 @@ Rules besides those in the tables above:
   config file; `HUB.conf` must be named that way for `check` to find it);
 - the config file or a key file can be read or written by group or others (fix:
   `chmod 600`), or, when `check` runs as root, is not owned by root;
-- a key file is outside `/etc/interguard/`: the AppArmor profile planned for 0.3.0 will
-  only let the hub read that directory.
+- a key file is outside `/etc/interguard/`: the hub's AppArmor profile
+  (`usr.bin.interguard`) only lets it read key files there.
 
 ## UAPI extensions
 
