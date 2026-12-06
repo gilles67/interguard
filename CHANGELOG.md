@@ -25,6 +25,16 @@ All notable changes to InterGuard are listed here. The format follows
 
 ### Added
 
+- **AppArmor profile** for `/usr/bin/interguard` (`/etc/apparmor.d/usr.bin.interguard`),
+  installed by the .deb in complain mode (logged, not blocked) and loaded when AppArmor is
+  enabled; site additions in `/etc/apparmor.d/local/usr.bin.interguard`. It allows
+  reading `/etc/interguard/`, `/dev/net/tun`, `/run/interguard/`, the UAPI sockets, the
+  hubs' cgroups and what the Go runtime needs, `CAP_NET_ADMIN` and `CAP_NET_BIND_SERVICE`,
+  and no program but `interguard` itself: key files must therefore be under
+  `/etc/interguard/`. The root tests run the hub confined in enforce mode and fail on any
+  denial. See `docs/operations.md`, "AppArmor". `interguard status` no longer reads other
+  processes' environment (only the bench's test build does).
+
 - **The hub restores its interfaces after outside changes** (netlink events): an
   interface deleted by hand is created again (the WireGuard session is kept), removed or
   added addresses, a changed MTU, an interface moved out of its VRF are put back, each

@@ -51,7 +51,7 @@ echo "Building the test image from $IMAGE (systemd)..."
 FROM $IMAGE
 ENV DEBIAN_FRONTEND=noninteractive
 # Package lists are kept: apt must find the package's dependencies.
-RUN apt-get update && apt-get install -y -q --no-install-recommends systemd systemd-sysv dbus iputils-ping iproute2
+RUN apt-get update && apt-get install -y -q --no-install-recommends systemd systemd-sysv dbus iputils-ping iproute2 apparmor
 CMD ["/sbin/init"]
 EOT
 
@@ -85,6 +85,7 @@ echo "Installing $(basename "$DEB")..."
 had_iproute=$(in_sh 'dpkg -s iproute2 >/dev/null 2>&1 && echo yes || echo no')
 in_ct apt-get install -y -q /tmp/interguard.deb >"$OUT" 2>&1 ||
 	{ cat "$OUT"; exit 1; }
+"$ENGINE" cp "$OUT" "$NAME:/tmp/install.log"
 
 echo "Checks:"
 check "iproute2 was pulled in as a dependency (before: $had_iproute)" in_ct dpkg -s iproute2
@@ -105,6 +106,22 @@ check "examples are conffiles" in_sh 'dpkg-query -W -f "\${Conffiles}" interguar
 check "copyright installed, NOTICE in the package" in_sh \
 	'ls /usr/share/doc/interguard/copyright && dpkg -L interguard | grep -qx /usr/share/doc/interguard/NOTICE'
 check "no hub was started by the install" in_sh '[ -z "$(systemctl list-units --plain --no-legend "interguard@*")" ]'
+
+# AppArmor: the profile is a conffile with its local include; it is loaded
+# (complain mode) where the container may load policy (rootful, privileged,
+# as in CI), and the install works without it elsewhere.
+check "AppArmor profile installed as a conffile" in_sh \
+	'[ -f /etc/apparmor.d/usr.bin.interguard ] && dpkg-query -W -f "\${Conffiles}" interguard | grep -q /etc/apparmor.d/usr.bin.interguard'
+check "its local include exists (site additions)" in_ct test -f /etc/apparmor.d/local/usr.bin.interguard
+check "it compiles (apparmor_parser)" in_ct apparmor_parser -Q -K -o /dev/null /etc/apparmor.d/usr.bin.interguard
+if in_sh 'cat /sys/kernel/security/apparmor/profiles' >/dev/null 2>&1; then
+	check "loaded in complain mode" in_sh 'grep -qx "interguard (complain)" /sys/kernel/security/apparmor/profiles'
+	apparmor_loaded=1
+else
+	echo "  (AppArmor policy cannot be loaded in this container: the profile is installed, not loaded)"
+	check "the install did not try and fail to load it" in_sh '[ -f /tmp/install.log ] && ! grep -q "unable to load the AppArmor profile" /tmp/install.log'
+	apparmor_loaded=0
+fi
 
 # Exposure of the units (systemd-analyze security), at most the score kept in
 # tests/package/exposure-max. The tables are printed for the log.
@@ -151,6 +168,17 @@ check "systemctl stop removes the interface" in_sh 'systemctl stop interguard@te
 # reload; an interface deleted by hand and restored; the exporter reading
 # them. Any system call the filter misses kills the hub (SIGSYS).
 echo "Hardened units at work (two hubs with a session):"
+# Where the profile could be loaded, the hubs run confined by it in ENFORCE
+# mode for this part (under their units, from /etc/interguard, with
+# ip vrf exec when the container allows it), and the host's kernel log must
+# hold no denial for it afterwards.
+aa_since=""
+if [[ ${apparmor_loaded:-0} == 1 ]]; then
+	check "AppArmor profile switched to enforce mode for this part" in_sh \
+		'sed "s/ flags=(complain)//" /etc/apparmor.d/usr.bin.interguard >/tmp/usr.bin.interguard &&
+		 apparmor_parser -r -T /tmp/usr.bin.interguard && grep -qx "interguard (enforce)" /sys/kernel/security/apparmor/profiles'
+	aa_since=$(date '+%Y-%m-%d %H:%M:%S')
+fi
 in_sh 'set -e; cd /etc/interguard; umask 077
 	ip link set lo up
 	for v in a:101 b:102; do ip link add vrf-${v%:*} type vrf table ${v#*:}; ip link set vrf-${v%:*} up; done
@@ -211,6 +239,15 @@ check "no system call refused (no SIGSYS, no seccomp audit line)" in_sh \
 	'! journalctl --no-pager -u "interguard*" | grep -Ei "SIGSYS|status=31|bad system call|seccomp"'
 check "both hubs still active" in_ct systemctl is-active interguard@ha interguard@hb
 in_ct systemctl stop interguard@ha interguard@hb
+if [[ -n $aa_since ]]; then
+	if journalctl -k --no-pager -n 1 >/dev/null 2>&1; then
+		check "no AppArmor denial for interguard in enforce mode (host kernel log)" \
+			sh -c "! journalctl -k --no-pager --since '$aa_since' | grep 'apparmor=\"DENIED\"' | grep 'profile=\"interguard'"
+	else
+		echo "  SKIP     AppArmor denials (the host's kernel log is not readable here)"
+	fi
+	in_ct apparmor_parser -r -T /etc/apparmor.d/usr.bin.interguard # back to complain
+fi
 
 # Upgrade path: reinstalling the same package must not start anything.
 in_ct systemctl start interguard@test
@@ -219,6 +256,9 @@ check "reinstall keeps the running hub, says to restart it" in_sh \
 
 check "apt remove stops the hubs and the exporter" in_sh 'apt-get remove -y -q interguard >/dev/null 2>&1 && ! systemctl is-active interguard@test && ! ip link show w1-paris && ! systemctl is-active interguard-exporter'
 check "apt remove keeps the config" in_sh 'ls /etc/interguard/test.conf /etc/interguard/hub.conf.example'
+if [[ ${apparmor_loaded:-0} == 1 ]]; then
+	check "apt remove unloads the AppArmor profile" in_sh '! grep -q "^interguard " /sys/kernel/security/apparmor/profiles'
+fi
 check "apt purge removes the enable links" in_sh 'apt-get purge -y -q interguard >/dev/null 2>&1 && ! ls /etc/systemd/system/multi-user.target.wants/interguard* 2>/dev/null'
 
 echo

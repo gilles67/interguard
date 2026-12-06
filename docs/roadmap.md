@@ -180,7 +180,7 @@ Automated security checks, in GitHub Actions, without root:
   a key file other users can read.
 - `systemd-analyze security interguard@.service` in the root test run, failing above an
   agreed exposure score.
-- AppArmor profile `contrib/apparmor/usr.bin.interguard`, shipped in the .deb in complain
+- **Done:** AppArmor profile `contrib/apparmor/usr.bin.interguard`, shipped in the .deb in complain
   mode (denials logged, nothing blocked). It limits reads to `/etc/interguard/**`,
   `/dev/net/tun`, `/run/interguard/**`, `/var/run/wireguard/**` and the `/proc` files
   `interguard status` needs, and forbids running any program but `interguard` itself (its

@@ -833,6 +833,72 @@ Leave `rp_filter` at `0` or `2` on the peer interfaces and filter with nftables.
 uses the higher of `net.ipv4.conf.all.rp_filter` and the per-interface value, so check
 both (`sysctl -a 2>/dev/null | grep '\.rp_filter'`).
 
+### AppArmor
+
+The .deb installs an AppArmor profile for `/usr/bin/interguard`,
+`/etc/apparmor.d/usr.bin.interguard`, and loads it when AppArmor is enabled (Debian and
+Ubuntu enable it by default). It is in **complain mode** in 0.3.0: what it would forbid
+is logged, nothing is blocked. 1.0.0 switches it to enforce mode. It covers every
+subcommand: the hub, `check`, `status`, `reload`.
+
+What it allows, and nothing else:
+
+- reading `/etc/interguard/` (configs, `.env` files, key files), and of the rest of
+  `/etc` only what the Go runtime and its resolver read (`resolv.conf`, `hosts`,
+  `nsswitch.conf`, `host.conf`, `localtime`);
+- `/dev/net/tun`; `/run/interguard/` (locks, reload results); the UAPI sockets in
+  `/run/wireguard/`;
+- its own `/proc` files and the cgroup of the hubs (`interguard status` reads their WAN
+  VRF there; never the environment of another process);
+- the capabilities `CAP_NET_ADMIN` and `CAP_NET_BIND_SERVICE`; UDP, netlink and UNIX
+  sockets, and TCP for DNS answers too large for UDP;
+- running `/usr/bin/interguard` itself (its re-exec when it goes to the background), and
+  no other program.
+
+So a compromised hub can neither read other keys or configs nor start a shell. The
+profile does not limit what `CAP_NET_ADMIN` allows through netlink.
+
+Consequences:
+
+- **Key files must stay under `/etc/interguard/`** (`PrivateKeyFile`,
+  `PresharedKeyFile`); `interguard check` warns otherwise.
+- In enforce mode, `interguard check` can only read files under `/etc/interguard/`:
+  copy a new config there before checking it.
+- `ip vrf exec` is not confined: it runs before the profile applies, then executes
+  `/usr/bin/interguard`, which enters the profile. The systemd unit's `sh` likewise.
+
+Reading denials (complain mode logs them as `ALLOWED`, enforce mode as `DENIED`):
+
+```sh
+journalctl -k -g 'apparmor=.*profile="interguard"'
+```
+
+Each line names the operation, the file (`name=`) and the permission requested
+(`requested_mask=`). Please report a denial that a normal use triggers.
+
+**Enforce mode now:** `aa-enforce /usr/bin/interguard` (package `apparmor-utils`), or
+without it:
+
+```sh
+sed -i 's/ flags=(complain)//' /etc/apparmor.d/usr.bin.interguard
+apparmor_parser -r /etc/apparmor.d/usr.bin.interguard
+grep interguard /sys/kernel/security/apparmor/profiles     # interguard (enforce)
+```
+
+The profile is a conffile: an upgrade that changes it asks whether to keep your version.
+**Site additions** (another directory for keys, for example) go in
+`/etc/apparmor.d/local/usr.bin.interguard`, created empty by the package and never
+replaced by upgrades; reload the profile after editing it (`apparmor_parser -r
+/etc/apparmor.d/usr.bin.interguard`).
+
+`igctl` has no profile: its file arguments (`--output`, `--preshared-key-file`) take any
+path the administrator gives, and the exporter already runs without any capability
+(`setpriv`, see [Hardening of the units](#hardening-of-the-units)).
+
+**Distributions without AppArmor** (RHEL, Fedora and others using SELinux, or none): the
+.rpm ships no profile, and the hub only gets the systemd hardening. An SELinux policy is
+out of scope for 1.0.0.
+
 ## Protecting the UDP port
 
 A hub's UDP port is open to the Internet, as any WireGuard port. What reaches it costs

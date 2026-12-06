@@ -157,6 +157,12 @@ Landed so far:
   checked by `mesh_example_test.go`. Exporter with `MGMT_VRF`: step d of `multiwan`;
   `cmd/igctl/bindtodevice_bench.go` (build tag `interguard_bench`) stands in for
   `ip vrf exec` without real root, like `conn/bindtodevice_bench.go` for the hubs.
+- AppArmor (0.3.0): `contrib/apparmor/usr.bin.interguard`, complain mode in the .deb
+  (`postinstall.sh` loads it when AppArmor is enabled, `postremove.sh` unloads it; local
+  include for site rules). Every rule commented with what needs it; a new file or
+  capability the hub needs must be added there. Root tests load it in enforce mode
+  (`tests/apparmor/enforce.sh`, test paths in the local include only) and fail on any
+  denial. Other processes' `environ` is read only by bench builds (`hubstate/vrf_bench.go`).
 - Flood test (0.3.0): `tests/flood/` (build tag `interguard_bench`, never shipped; `make
   lint` vets that tag too), scenario `flood` of the BGP bench (`run_flood`), which loads the
   nftables recipes and the neighbour queue sysctl of `docs/operations.md`, "Protecting the

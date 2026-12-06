@@ -1,0 +1,98 @@
+# AppArmor profile of InterGuard's hub binary, /usr/bin/interguard, for every
+# subcommand: the daemon (interguard HUB), check, status, reload, version.
+# Shipped in complain mode (denials are logged, nothing is blocked); 1.0.0
+# switches to enforce. To enforce it now: aa-enforce /usr/bin/interguard
+# (docs/operations.md, "AppArmor"). Site additions go in
+# /etc/apparmor.d/local/usr.bin.interguard, which upgrades never touch.
+#
+# Every rule says what needs it. Anything not allowed here is denied (and
+# logged): no other file, no other program, no other capability.
+
+abi <abi/3.0>,
+
+include <tunables/global>
+
+profile interguard /usr/bin/interguard flags=(complain) {
+  # --- capabilities ---------------------------------------------------------
+  # TUN creation, addresses, MTU, VRF, carrier, SO_MARK, socket buffers.
+  capability net_admin,
+  # A ListenPort below 1024.
+  capability net_bind_service,
+
+  # --- network --------------------------------------------------------------
+  # The WireGuard UDP sockets, and the AF_INET socket of the TUN ioctls.
+  network inet dgram,
+  network inet6 dgram,
+  # DNS over TCP, when a name server truncates its answer (endpoints given
+  # by host name, resolved in the WAN VRF).
+  network inet stream,
+  network inet6 stream,
+  # rtnetlink: interfaces, addresses, VRFs, and the events of restores.
+  network netlink raw,
+  # The UAPI socket (the hub listens, status/reload connect), and the
+  # journal on stdout/stderr under systemd.
+  network unix stream,
+  unix (create, bind, listen, accept, connect, send, receive, getattr, getopt, setopt, shutdown) type=stream,
+
+  # --- signals ----------------------------------------------------------------
+  # The Go runtime signals its own threads (preemption); interguard reload
+  # sends SIGHUP to the hub.
+  signal (send, receive) peer=interguard,
+  # systemd stops (SIGTERM) and kills the hub.
+  signal (receive) set=(term, kill, hup, int) peer=unconfined,
+
+  # --- programs -----------------------------------------------------------------
+  # Its own re-exec when going to the background (without --foreground).
+  # No other program: a compromised hub cannot start a shell.
+  /usr/bin/interguard ix,
+
+  # --- configuration --------------------------------------------------------
+  # Configs, HUB.env and key files (PrivateKeyFile, PresharedKeyFile must
+  # be here: interguard check warns otherwise). Nothing else under /etc but
+  # what the Go runtime and its resolver read, below.
+  /etc/interguard/ r,
+  /etc/interguard/** r,
+
+  # --- runtime files ----------------------------------------------------------
+  # Locks (PID) and reload results of each hub.
+  @{run}/interguard/ rw,
+  @{run}/interguard/** rwk,
+  # UAPI sockets: the hub creates its own (and removes a stale one); status,
+  # reload and check connect to them.
+  @{run}/wireguard/ rw,
+  @{run}/wireguard/*.sock rw,
+
+  # --- devices ----------------------------------------------------------------
+  /dev/net/tun rw,
+  # stdin/stdout/stderr of the background process.
+  /dev/null rw,
+
+  # --- /proc and /sys -----------------------------------------------------------
+  # Its own executable (re-exec), its cgroup (its WAN VRF, written by
+  # ip vrf exec), and what the Go runtime reads to size itself.
+  @{PROC}/@{pid}/exe r,
+  @{PROC}/@{pid}/cgroup r,
+  @{PROC}/@{pid}/mountinfo r,
+  @{sys}/fs/cgroup/{,**/}cpu.max r,
+  @{sys}/fs/cgroup/{,**/}cpu.cfs_{quota,period}_us r,
+  @{sys}/kernel/mm/transparent_hugepage/hpage_pmd_size r,
+  # The backlog of the UAPI socket's listen().
+  @{PROC}/sys/net/core/somaxconn r,
+  # interguard status: the cgroup of each running hub, for its WAN VRF.
+  # (World-readable: no ptrace rule needed. The environment of other
+  # processes is never read.)
+  @{PROC}/[0-9]*/cgroup r,
+
+  # --- Go runtime and resolver ----------------------------------------------------
+  # Local time of the log lines.
+  /etc/localtime r,
+  /usr/share/zoneinfo/** r,
+  # Endpoints given by host name.
+  /etc/resolv.conf r,
+  @{run}/systemd/resolve/{stub-,}resolv.conf r,
+  /etc/hosts r,
+  /etc/nsswitch.conf r,
+  /etc/host.conf r,
+
+  include if exists <local/usr.bin.interguard>
+}
