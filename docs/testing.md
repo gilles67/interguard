@@ -452,6 +452,11 @@ administrator sees:
 - `iproute2` comes with the package, `wireguard-tools` is not needed, `interguard version`
   and `igctl version` work, both binaries are static;
 - `systemctl cat interguard@` and `systemd-analyze verify` on the unit;
+- the AppArmor profile: installed as a conffile, its local include created, and it
+  compiles. Where the container may load AppArmor policy (rootful and privileged, as in
+  CI), it is loaded in complain mode, switched to enforce mode while two hubs run under
+  their units (with `ip vrf exec`), with no denial in the host's kernel log, and unloaded
+  by `apt remove`; elsewhere the install works without loading it;
 - `systemd-analyze security` on `interguard@wan1.service` and
   `interguard-exporter.service`: the tables are printed, and the exposure scores must not
   exceed those in `tests/package/exposure-max` (lower them there when the units get
@@ -499,7 +504,16 @@ GitHub Actions, in `.github/workflows/`:
 | `security.yml` | every night, and by hand | govulncheck, and 30 minutes of fuzzing per target |
 | `codeql.yml` | every push to `main`, every pull request, every Monday | CodeQL code scanning |
 | `release.yml` | a `v*` tag is pushed | the release build, published as a **draft** GitHub Release (see below) |
-| `tests.yml` ("Root tests") | every push to `main` and every pull request that touch Go code, `tests/`, `contrib/`, `examples/` or the workflows; every night; by hand (Actions > Root tests > Run workflow, with a choice of bench scenario) | as root, in parallel jobs: integration tests, `tests/hub-netns.sh`, the BGP bench (one job per scenario, with the real `ip vrf exec`), and the package install test (hardened units, exposure scores, `ip vrf exec` under the unit in a privileged container) |
+| `tests.yml` ("Root tests") | every push to `main` and every pull request that touch Go code, `tests/`, `contrib/`, `examples/` or the workflows; every night; by hand (Actions > Root tests > Run workflow, with a choice of bench scenario) | as root, in parallel jobs: integration tests, `tests/hub-netns.sh`, the BGP bench (one job per scenario, with the real `ip vrf exec`), and the package install test (hardened units, exposure scores, `ip vrf exec` under the unit in a privileged container); `hub-netns.sh` and the bench run the hub confined by the AppArmor profile in **enforce** mode, and fail on any denial |
+
+AppArmor in the root tests: `tests/apparmor/enforce.sh load BINARY hub-netns|bench`
+installs the binary under test as `/usr/bin/interguard` (the profile attaches by path) and
+loads `contrib/apparmor/usr.bin.interguard` in enforce mode, with the test's own paths
+(configs, keys and logs under `/tmp/tmp.*` or `/run/igbench`, and for the bench build its
+reading of other processes' environment) in the profile's local include: the shipped rules
+stay as they are. `enforce.sh check` then fails on any `apparmor="DENIED"` line of the
+profile in the kernel log. The integration tests (`go test`) do not run
+`/usr/bin/interguard`, so the profile does not apply to them.
 
 When a root test fails, its job keeps the logs as an artifact: `netns-logs` (hub, peers,
 exporter, the namespaces' `ip` state), `bgp-logs-SCENARIO` (FRR, hubs, sites,

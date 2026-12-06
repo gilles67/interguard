@@ -85,8 +85,17 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y wireguard-tools nftables
           sudo modprobe vrf
+      # The hub confined by its AppArmor profile in enforce mode: a
+      # production build as /usr/bin/interguard, where the profile attaches.
+      - name: AppArmor profile, enforce mode
+        run: |
+          make build
+          sudo tests/apparmor/enforce.sh load ./interguard hub-netns
       - name: Tunnels in network namespaces
-        run: sudo env "PATH=$PATH" "HOME=$HOME" IG_TEST_LOGS="$RUNNER_TEMP/netns-logs" tests/hub-netns.sh
+        run: sudo env "PATH=$PATH" "HOME=$HOME" IG_TEST_LOGS="$RUNNER_TEMP/netns-logs" tests/hub-netns.sh /usr/bin/interguard
+      - name: No AppArmor denial
+        if: always()
+        run: sudo tests/apparmor/enforce.sh check
       # Written by root: readable by the runner for the upload.
       - name: Logs readable by the runner
         if: always()
@@ -130,10 +139,19 @@ jobs:
           sudo apt-get install -y wireguard-tools frr frr-pythontools nftables
           sudo systemctl disable --now frr
           sudo modprobe vrf
+      # The bench's hubs confined by the AppArmor profile in enforce mode:
+      # the bench build (tag interguard_bench) as /usr/bin/interguard.
+      - name: AppArmor profile, enforce mode
+        run: |
+          go build -tags interguard_bench -o "$RUNNER_TEMP/interguard" .
+          sudo tests/apparmor/enforce.sh load "$RUNNER_TEMP/interguard" bench
       - name: BGP bench (${{ matrix.scenario }})
-        run: sudo env "PATH=$PATH" "HOME=$HOME" tests/bgp/run.sh --scenario "$SCENARIO"
+        run: sudo env "PATH=$PATH" "HOME=$HOME" INTERGUARD=/usr/bin/interguard tests/bgp/run.sh --scenario "$SCENARIO"
         env:
           SCENARIO: ${{ matrix.scenario }}
+      - name: No AppArmor denial
+        if: always()
+        run: sudo tests/apparmor/enforce.sh check
       # run.sh gives them to SUDO_UID already; this also covers a run that
       # was killed before the end.
       - name: Logs readable by the runner
