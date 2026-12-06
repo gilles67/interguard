@@ -880,7 +880,7 @@ Each line names the operation, the file (`name=`) and the permission requested
 without it:
 
 ```sh
-sed -i 's/ flags=(complain)//' /etc/apparmor.d/usr.bin.interguard
+sed -i 's/,complain)/)/' /etc/apparmor.d/usr.bin.interguard
 apparmor_parser -r /etc/apparmor.d/usr.bin.interguard
 grep interguard /sys/kernel/security/apparmor/profiles     # interguard (enforce)
 ```

@@ -33,8 +33,8 @@ load)
 		exit 1
 	}
 	install -m 755 "$binary" /usr/bin/interguard
-	# Enforce mode: the shipped profile without flags=(complain).
-	sed 's/ flags=(complain)//' "$REPO_DIR/contrib/apparmor/usr.bin.interguard" >"$PROFILE"
+	# Enforce mode: the shipped profile without its complain flag.
+	sed 's/,complain)/)/' "$REPO_DIR/contrib/apparmor/usr.bin.interguard" >"$PROFILE"
 	mkdir -p /etc/apparmor.d/local
 	{
 		echo "# Test paths only (tests/apparmor/enforce.sh), never in production."

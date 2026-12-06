@@ -75,6 +75,11 @@ finish() {
 	rm -f "$OUT"
 }
 trap finish EXIT
+# Privileged: AppArmor policy can be loaded from the container once
+# securityfs is mounted there (it loads into the host's kernel).
+if [[ ${IG_PKG_PRIVILEGED:-} == 1 ]]; then
+	in_sh 'mountpoint -q /sys/kernel/security || mount -t securityfs securityfs /sys/kernel/security' 2>/dev/null || true
+fi
 for _ in $(seq 30); do
 	state=$(in_ct systemctl is-system-running 2>/dev/null || true)
 	[[ $state == running || $state == degraded ]] && break
@@ -175,7 +180,7 @@ echo "Hardened units at work (two hubs with a session):"
 aa_since=""
 if [[ ${apparmor_loaded:-0} == 1 ]]; then
 	check "AppArmor profile switched to enforce mode for this part" in_sh \
-		'sed "s/ flags=(complain)//" /etc/apparmor.d/usr.bin.interguard >/tmp/usr.bin.interguard &&
+		'sed "s/,complain)/)/" /etc/apparmor.d/usr.bin.interguard >/tmp/usr.bin.interguard &&
 		 apparmor_parser -r -T /tmp/usr.bin.interguard && grep -qx "interguard (enforce)" /sys/kernel/security/apparmor/profiles'
 	aa_since=$(date '+%Y-%m-%d %H:%M:%S')
 fi

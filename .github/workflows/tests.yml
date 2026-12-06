@@ -143,7 +143,7 @@ jobs:
       # the bench build (tag interguard_bench) as /usr/bin/interguard.
       - name: AppArmor profile, enforce mode
         run: |
-          go build -tags interguard_bench -o "$RUNNER_TEMP/interguard" .
+          CGO_ENABLED=0 go build -tags interguard_bench -o "$RUNNER_TEMP/interguard" .  # static, as production builds
           sudo tests/apparmor/enforce.sh load "$RUNNER_TEMP/interguard" bench
       - name: BGP bench (${{ matrix.scenario }})
         run: sudo env "PATH=$PATH" "HOME=$HOME" INTERGUARD=/usr/bin/interguard tests/bgp/run.sh --scenario "$SCENARIO"
@@ -163,6 +163,51 @@ jobs:
           name: bgp-logs-${{ matrix.scenario }}
           path: /tmp/interguard-bgp-logs
           retention-days: 14
+
+  # One hub with 200 peers (the netlink overflow fixed in 0.3.0 only shows
+  # at that size): start, reloads, stop, resources, latency.
+  scale:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Scale test, 200 peers
+        run: sudo env "PATH=$PATH" "HOME=$HOME" tests/scale.sh --peers 200
+
+  # 15 minutes of disturbances, nightly and by hand only.
+  soak:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install nftables
+        run: sudo apt-get update && sudo apt-get install -y nftables
+      - name: Soak test, 15 minutes
+        run: sudo env "PATH=$PATH" "HOME=$HOME" tests/soak.sh --duration 15m --out "$RUNNER_TEMP/soak"
+      - name: Results readable by the runner
+        if: always()
+        run: sudo chown -R "$USER" "$RUNNER_TEMP/soak" 2>/dev/null || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: soak
+          path: ${{ runner.temp }}/soak
+          retention-days: 30
 
   package-install:
     runs-on: ubuntu-24.04

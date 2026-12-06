@@ -12,7 +12,10 @@ abi <abi/3.0>,
 
 include <tunables/global>
 
-profile interguard /usr/bin/interguard flags=(complain) {
+# attach_disconnected: sockets and files created in another mount namespace
+# (ip netns exec, ip vrf exec, systemd's sandbox) are named from the root,
+# so that the rules below match them.
+profile interguard /usr/bin/interguard flags=(attach_disconnected,complain) {
   # --- capabilities ---------------------------------------------------------
   # TUN creation, addresses, MTU, VRF, carrier, SO_MARK, socket buffers.
   capability net_admin,
@@ -73,6 +76,9 @@ profile interguard /usr/bin/interguard flags=(complain) {
   @{PROC}/@{pid}/exe r,
   @{PROC}/@{pid}/cgroup r,
   @{PROC}/@{pid}/mountinfo r,
+  # Its resource use, reported by get=1 (igctl metrics, soak and scale tests).
+  @{PROC}/@{pid}/fd/ r,
+  @{PROC}/@{pid}/statm r,
   @{sys}/fs/cgroup/{,**/}cpu.max r,
   @{sys}/fs/cgroup/{,**/}cpu.cfs_{quota,period}_us r,
   @{sys}/kernel/mm/transparent_hugepage/hpage_pmd_size r,
