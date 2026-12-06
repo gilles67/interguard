@@ -29,6 +29,16 @@ if [[ -d $STATE/logs ]]; then
 	rm -rf "${LOG_DIR:?}/$scenario"
 	mkdir -p "$LOG_DIR/$scenario"
 	cp "$STATE"/logs/* "$LOG_DIR/$scenario/" 2>/dev/null
+	# The kept logs must hold no private key of the bench (base64 or hex).
+	for key in "$STATE"/*.key "$STATE"/interguard/*.key; do
+		[[ -s $key ]] || continue
+		b64=$(tr -d ' \n' <"$key")
+		hex=$(base64 -d <"$key" 2>/dev/null | od -An -tx1 | tr -d ' \n')
+		if grep -rqF -e "$b64" ${hex:+-e "$hex"} "$LOG_DIR/$scenario"; then
+			echo "error: the private key of $key is in $LOG_DIR/$scenario" >&2
+			leak=1
+		fi
+	done
 	# The state of every namespace, for a failed run.
 	for ns in $(ip netns list | awk '{ print $1 }'); do
 		echo "=== $ns"
@@ -43,4 +53,4 @@ for ns in $(ip netns list | awk '{ print $1 }'); do
 	ip netns del "$ns" 2>/dev/null
 done
 rm -rf "${STATE:?}"/* /etc/frr/* /run/frr/*
-exit 0
+exit "${leak:-0}"

@@ -64,7 +64,10 @@ All notable changes to InterGuard are listed here. The format follows
 - BGP bench: `flood` scenario. A test-only flood program (`tests/flood`) sends handshake
   initiations with an invalid or a valid `mac1` (answering cookie replies like a real
   attacker), or from spoofed sources; established tunnels keep their carrier, BGP and BFD
-  sessions, and the hub's counters move as expected.
+  sessions, and the hub's counters move as expected. The rate of the valid floods is
+  calibrated on the machine (the hub must stay under load), and the checks count only
+  what the hub received, so that they hold on CI runners as on a workstation. The bench
+  logs belong to the user who ran `sudo`, and no private key may be in them.
 - Root tests in GitHub Actions on every push to `main`, on pull requests that touch the
   code, and every night: integration tests, `tests/hub-netns.sh`, the BGP bench (one job
   per scenario), the package install test; logs kept as artifacts when one fails.

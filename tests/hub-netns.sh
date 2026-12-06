@@ -103,7 +103,22 @@ cleanup() {
 	done
 	wait 2>/dev/null
 	if [[ -n ${IG_TEST_LOGS:-} ]]; then
-		cp "$tmp"/*.log "$tmp"/*.out "$IG_TEST_LOGS/" 2>/dev/null
+		# get=1 replies hold the private and preshared keys: blank them. Then
+		# make sure no key of the test is left anywhere (base64 or hex).
+		local f k b64 hex
+		for f in "$tmp"/*.log "$tmp"/*.out; do
+			[[ -f $f ]] || continue
+			sed -E 's/^(private_key|preshared_key)=.*/\1=(removed)/' "$f" >"$IG_TEST_LOGS/${f##*/}"
+		done
+		for k in "$tmp"/*.key "$tmp"/*.psk; do
+			[[ -s $k ]] || continue
+			b64=$(tr -d ' \n' <"$k")
+			hex=$(base64 -d <"$k" 2>/dev/null | od -An -tx1 | tr -d ' \n')
+			for f in $(grep -rlF -e "$b64" ${hex:+-e "$hex"} "$IG_TEST_LOGS" 2>/dev/null); do
+				echo "error: removed $f from the kept logs: it holds the key of ${k##*/}" >&2
+				rm -f "$f"
+			done
+		done
 	fi
 	for ns in "$nsh" "$nsa" "$nsb" "$nsd"; do
 		ip netns del "$ns" 2>/dev/null

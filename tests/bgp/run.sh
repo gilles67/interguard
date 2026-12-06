@@ -80,7 +80,7 @@ if [[ ${IG_BENCH:-} != 1 ]]; then
 	exec "$here/env.sh" "$0" ${args[@]+"${args[@]}"}
 fi
 
-trap '"$here/teardown.sh" >/dev/null 2>&1' EXIT
+trap 'bench_teardown >/dev/null 2>&1' EXIT
 
 # --- shell mode -----------------------------------------------------------------
 
@@ -109,6 +109,12 @@ EOF
 fi
 
 # --- checks ---------------------------------------------------------------------
+
+# bench_teardown: teardown.sh, which fails if a private key of the bench is
+# in the logs it keeps.
+bench_teardown() {
+	"$here/teardown.sh" || ko "teardown: a private key of the bench is in the logs (see above)"
+}
 
 VRF=""
 PEER1=$(site_ip 1)
@@ -178,7 +184,7 @@ run_scenario() {
 		echo "=== Scenario vrf: ig-site1 and ig-site2 in VRF vrf-core on the hub, BGP in that VRF"
 		"$here/setup.sh" --vrf >/dev/null || {
 			ko "setup failed"
-			"$here/teardown.sh" # leave nothing behind for the next scenario
+			bench_teardown # leave nothing behind for the next scenario
 			return
 		}
 	else
@@ -186,7 +192,7 @@ run_scenario() {
 		echo "=== Scenario default: peer interfaces and BGP in the hub's default VRF"
 		"$here/setup.sh" >/dev/null || {
 			ko "setup failed"
-			"$here/teardown.sh" # leave nothing behind for the next scenario
+			bench_teardown # leave nothing behind for the next scenario
 			return
 		}
 	fi
@@ -278,7 +284,7 @@ run_scenario() {
 	check "hub <-> site2 did not flap (established/dropped: $before2)" no_flap "$PEER2" "$before2"
 	check "ping site1 -> site2 after the recreation" wait_until 10 ping_sites
 
-	"$here/teardown.sh"
+	bench_teardown
 }
 
 # --- multiwan ------------------------------------------------------------------
@@ -337,7 +343,7 @@ run_multiwan() {
 	echo "=== Scenario multiwan: hubs wan1 and wan2 in WAN VRFs, paris and lyon over both WANs"
 	"$here/setup-multiwan.sh" >/dev/null || {
 		ko "setup failed"
-		"$here/teardown.sh" # leave nothing behind for the next scenario
+		bench_teardown # leave nothing behind for the next scenario
 		return
 	}
 
@@ -395,7 +401,7 @@ run_multiwan() {
 	echo "d. the exporter in a management VRF, as interguard-exporter.service runs it"
 	exporter_in_mgmt_vrf
 
-	"$here/teardown.sh"
+	bench_teardown
 }
 
 # scrape_from VRF: GET /metrics of the exporter (10.99.0.1:10064), from a
@@ -584,7 +590,7 @@ run_mesh() {
 	fi
 	"$here/setup-mesh.sh" "${setup_args[@]}" >/dev/null || {
 		ko "setup failed"
-		"$here/teardown.sh" # leave nothing behind for the next scenario
+		bench_teardown # leave nothing behind for the next scenario
 		return
 	}
 
@@ -681,7 +687,7 @@ run_mesh() {
 	check "no session of the mesh flapped (24 sessions, counts unchanged)" flaps_same "$before" .
 	check "every LAN reaches every LAN" all_lans
 
-	"$here/teardown.sh"
+	bench_teardown
 }
 
 # network_addr_of ROUTER W: ROUTER's WAN W address, from examples/mesh.
@@ -713,6 +719,12 @@ sessions_snapshot() { # established/dropped counts and BFD state of the 4 sessio
 	done
 }
 delta() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.3f", b - a }'; }
+# udp_rcvbuf_errors: UDP datagrams the kernel of the hub's namespace dropped
+# because a socket's receive buffer was full (/proc/net/snmp, RcvbufErrors):
+# at high rates, part of a flood never reaches the hub.
+udp_rcvbuf_errors() {
+	in_ns hub awk '$1 == "Udp:" { if (!h) { for (i = 2; i <= NF; i++) if ($i == "RcvbufErrors") c = i; h = 1 } else print $c }' /proc/net/snmp
+}
 
 # flood_run DESCRIPTION SECONDS FLOOD-ARGS...: floods hub wan1, prints the
 # flood's result and the hub's CPU, and checks the established sites saw
@@ -728,17 +740,23 @@ flood_run() {
 	for c in invalid_mac1_packets_total rate_limited_handshakes_total cookie_replies_sent_total under_load_seconds_total; do
 		C0[$c]=$(hub_counter "$c")
 	done
+	local rcv0
+	rcv0=$(udp_rcvbuf_errors)
 	t0=$(hub_ticks "$pid")
 	s0=$(now)
 	out=$("${FLOOD_CPU[@]}" ip netns exec attacker "$FLOOD" -target 100.64.1.1:51820 -hub-key "$HUB_PUB" -duration "${secs}s" "$@")
 	cpu=$(awk -v a="$t0" -v b="$(hub_ticks "$pid")" -v s="$(since "$s0")" -v hz="$(getconf CLK_TCK)" 'BEGIN { printf "%.0f", 100 * (b - a) / hz / s }')
 	FLOOD_SENT=$(json "j['sent']" <<<"$out")
-	echo "  $what: flood $out; hub wan1 CPU ${cpu}% (of one CPU, hub on CPUs $HUB_CPUS)"
+	FLOOD_SECS=$secs
+	echo "  $what: flood $out ($(awk -v n="$FLOOD_SENT" -v s="$secs" 'BEGIN { printf "%.0f", n / s }')/s); hub wan1 CPU ${cpu}% (of one CPU, hub on CPUs $HUB_CPUS)"
 	for c in invalid_mac1_packets_total rate_limited_handshakes_total cookie_replies_sent_total under_load_seconds_total; do
 		printf -v "D_$c" '%s' "$(delta "${C0[$c]}" "$(hub_counter "$c")")"
 	done
+	D_rcvbuf=$(delta "$rcv0" "$(udp_rcvbuf_errors)")
+	FLOOD_RECEIVED=$(awk -v s="$FLOOD_SENT" -v d="$D_rcvbuf" 'BEGIN { printf "%.0f", s - d }')
 	echo "  hub counters: +$D_invalid_mac1_packets_total invalid mac1, +$D_rate_limited_handshakes_total rate limited," \
-		"+$D_cookie_replies_sent_total cookie replies, +$D_under_load_seconds_total s under load"
+		"+$D_cookie_replies_sent_total cookie replies, +$D_under_load_seconds_total s under load;" \
+		"kernel: +$D_rcvbuf dropped at the socket (receive buffer full)"
 	check "$what: no carrier change on the 4 tunnels" test "$(carrier_lines)" = "$carriers"
 	local after
 	after=$(sessions_snapshot)
@@ -750,6 +768,39 @@ flood_run() {
 		echo "           after:"
 		sed 's/^/             /' <<<"$after"
 	fi
+}
+
+# calibrate_valid: finds a rate of valid-mac1 initiations (from sources that
+# answer cookies) that keeps hub wan1 under load: 10 s probes, doubling from
+# 20,000/s, until the hub is under load for >= 9 s of a probe. "Under load"
+# is wireguard-go's: the handshake queue holds >= 128 initiations (and 1 s
+# after), so it depends on how fast this machine's 2 CPUs process them.
+# Sets CAL_RATE, or fails if the flood tool cannot send fast enough here.
+# FLOOD_CAL_START and FLOOD_CAL_MAX change the first and the highest rate
+# tried (to test the calibration itself).
+calibrate_valid() {
+	local rate=${FLOOD_CAL_START:-20000} max=${FLOOD_CAL_MAX:-2560000} ul0 ul sent tool_rate
+	CAL_RATE=""
+	while ((rate <= max)); do
+		ul0=$(hub_counter under_load_seconds_total)
+		sent=$("${FLOOD_CPU[@]}" ip netns exec attacker "$FLOOD" -target 100.64.1.1:51820 -hub-key "$HUB_PUB" \
+			-duration 10s -mode valid-mac1 -sources "$FLOOD_SOURCES" -rate "$rate" | json "j['sent']")
+		ul=$(delta "$ul0" "$(hub_counter under_load_seconds_total)")
+		tool_rate=$((sent / 10))
+		echo "  probe at $rate/s: the tool sent $tool_rate/s, hub under load $ul s of 10"
+		if awk -v u="$ul" 'BEGIN { exit !(u >= 9) }'; then
+			CAL_RATE=$rate
+			return 0
+		fi
+		if ((tool_rate < rate * 9 / 10)); then
+			ko "calibration: the flood tool sends at most $tool_rate/s here, and the hub (2 CPUs) is under load only $ul s of 10 at that rate: this machine is too fast for the tool, step b cannot test the hub's defense"
+			return 1
+		fi
+		sleep 2 # let the hub leave "under load" between probes
+		rate=$((rate * 2))
+	done
+	ko "calibration: no rate up to $max/s keeps the hub under load"
+	return 1
 }
 
 # nft_recipe FILE: the nftables recipe FILE of docs/operations.md, as
@@ -768,7 +819,7 @@ run_flood() {
 	echo "=== Scenario flood: hub wan1 (multiwan setup) flooded with handshake initiations"
 	"$here/setup-multiwan.sh" >/dev/null || {
 		ko "setup failed"
-		"$here/teardown.sh" # leave nothing behind for the next scenario
+		bench_teardown # leave nothing behind for the next scenario
 		return
 	}
 	nft=$(command -v nft || true)
@@ -790,35 +841,49 @@ run_flood() {
 
 	echo "a. invalid mac1: 200,000 initiations/s for 60 s, from 62 sources"
 	flood_run "invalid-mac1" 60 -mode invalid-mac1 -sources "$FLOOD_SOURCES" -rate 200000
-	check "every flood message counted as invalid mac1 (>= 99%)" \
-		awk -v d="$D_invalid_mac1_packets_total" -v s="$FLOOD_SENT" 'BEGIN { exit !(s > 0 && d >= 0.99 * s) }'
+	check "every message that reached the hub counted as invalid mac1 (>= 99% of sent - dropped by the kernel)" \
+		awk -v d="$D_invalid_mac1_packets_total" -v r="$FLOOD_RECEIVED" 'BEGIN { exit !(r > 0 && d >= 0.99 * r) }'
 
-	echo "b. valid mac1: 20,000 initiations/s for 60 s, from 62 sources that answer cookies"
-	flood_run "valid-mac1" 60 -mode valid-mac1 -sources "$FLOOD_SOURCES" -rate 20000
-	check "the hub went under load (>= 50 s of 60)" awk -v d="$D_under_load_seconds_total" 'BEGIN { exit !(d >= 50) }'
-	check "it sent cookie replies" awk -v d="$D_cookie_replies_sent_total" 'BEGIN { exit !(d > 0) }'
-	check "its per-source rate limiter refused most of the flood (>= 80%)" \
-		awk -v d="$D_rate_limited_handshakes_total" -v s="$FLOOD_SENT" 'BEGIN { exit !(s > 0 && d >= 0.8 * s) }'
+	echo "b. valid mac1 for 60 s, from 62 sources that answer cookies, at a rate that keeps the hub under load"
+	if calibrate_valid; then
+		echo "  calibrated: $CAL_RATE initiations/s"
+		flood_run "valid-mac1" 60 -mode valid-mac1 -sources "$FLOOD_SOURCES" -rate "$CAL_RATE"
+		check "the hub went under load (>= 50 s of 60)" awk -v d="$D_under_load_seconds_total" 'BEGIN { exit !(d >= 50) }'
+		check "it sent cookie replies" awk -v d="$D_cookie_replies_sent_total" 'BEGIN { exit !(d > 0) }'
+		# While under load, the hub only processes an initiation whose mac2
+		# carries a valid cookie and whose source is under its limit (20/s,
+		# burst 5): the rest is answered with a cookie or rate limited.
+		# Initiations received while under load, at a steady rate:
+		#   R_ul = (sent - dropped by the kernel) x (time under load / duration)
+		# of which at most 62 x (20 x T_ul + 5) pass the limiter, and one
+		# cookie reply per source and cookie lifetime goes out. So rate
+		# limited >= 80% of R_ul holds whenever the rate is well above the
+		# 1,240/s the sources may pass, and fails if the limiter does not act.
+		check "its per-source rate limiter refused >= 80% of what it received while under load" \
+			awk -v d="$D_rate_limited_handshakes_total" -v r="$FLOOD_RECEIVED" -v ul="$D_under_load_seconds_total" -v t="$FLOOD_SECS" \
+			'BEGIN { rul = r * (ul > t ? t : ul) / t; printf "rate limited %d of %d received under load (%.0f%%)\n", d, rul, 100 * d / rul; exit !(rul > 0 && d >= 0.8 * rul) }'
+	fi
 	check "ping paris -> lyon still passes" ping_mw
 
-	echo "c. spoofed sources of the WAN subnet (raw socket): 20,000 valid initiations/s for 20 s,"
+	echo "c. spoofed sources of the WAN subnet (raw socket): valid initiations for 20 s at ${CAL_RATE:-20000}/s,"
 	echo "   with the neighbour queue setting of operations.md (without it, the tunnels stall)"
 	awk 'index($0, "# /etc/sysctl.d/60-interguard-wan.conf") == 1 { p = 1 } p && /^```/ { exit } p' \
 		"$REPO_DIR/docs/operations.md" >"$STATE/60-interguard-wan.conf"
 	# -e: the neigh/default entries exist in the host's namespace only.
 	check "the sysctl file of operations.md applies (eth-w1)" \
 		eval 'in_ns hub sysctl -e -q -p "$STATE/60-interguard-wan.conf" && [[ $(in_ns hub sysctl -n net.ipv4.neigh.eth-w1.unres_qlen_bytes) == 4096 ]]'
-	flood_run "spoofed valid-mac1" 20 -mode valid-mac1 -spoof "$FLOOD_SPOOF" -rate 20000
+	flood_run "spoofed valid-mac1" 20 -mode valid-mac1 -spoof "$FLOOD_SPOOF" -rate "${CAL_RATE:-20000}"
 	check "under load, answered with cookies that never come back: nothing rate limited" \
-		awk -v c="$D_cookie_replies_sent_total" -v r="$D_rate_limited_handshakes_total" 'BEGIN { exit !(c > 0 && r == 0) }'
+		awk -v u="$D_under_load_seconds_total" -v c="$D_cookie_replies_sent_total" -v r="$D_rate_limited_handshakes_total" \
+		'BEGIN { exit !(u > 0 && c > 0 && r == 0) }'
 
 	if [[ -z $nft ]]; then
 		echo "  SKIP     nftables recipes (nft not found)"
-		"$here/teardown.sh"
+		bench_teardown
 		return
 	fi
 
-	echo "d. recipe 2 of operations.md, rate limit on initiations: 200,000/s for 20 s"
+	echo "d. recipe 2 of operations.md, rate limit on initiations: 200,000/s for 20 s (what the tool sends)"
 	nft_recipe interguard-handshake-limit.nft >"$STATE/limit.nft"
 	check "the recipe loads (nft -f)" in_ns hub nft -f "$STATE/limit.nft"
 	flood_run "with the rate limit" 20 -mode invalid-mac1 -sources "$FLOOD_SOURCES" -rate 200000
@@ -830,7 +895,7 @@ run_flood() {
 		awk -v d="$D_invalid_mac1_packets_total" -v m="$limit_max" 'BEGIN { exit !(d <= m) }'
 	in_ns hub nft delete table inet interguard_handshake_limit
 
-	echo "e. recipe 1 of operations.md, allowlist of the sites: 200,000/s for 20 s"
+	echo "e. recipe 1 of operations.md, allowlist of the sites: 200,000/s for 20 s (what the tool sends)"
 	nft_recipe interguard-allowlist.nft >"$STATE/allowlist.nft"
 	check "the recipe loads (nft -f)" in_ns hub nft -f "$STATE/allowlist.nft"
 	flood_run "with the allowlist" 20 -mode invalid-mac1 -sources "$FLOOD_SOURCES" -rate 200000
@@ -840,7 +905,7 @@ run_flood() {
 	check "the sites still get through (BFD up on WAN 1)" all_bfd up "${MW_PEERS_W1[@]}"
 	in_ns hub nft delete table inet interguard_allowlist
 
-	"$here/teardown.sh"
+	bench_teardown
 }
 
 for s in "${scenarios[@]}"; do
@@ -851,6 +916,12 @@ for s in "${scenarios[@]}"; do
 	*) run_scenario "$s" ;;
 	esac
 done
+
+# The logs belong to the user who ran sudo, so that they can read them
+# (and CI can upload them).
+if [[ -n ${SUDO_UID:-} ]]; then
+	chown -R "$SUDO_UID:${SUDO_GID:-$SUDO_UID}" "$LOG_DIR" 2>/dev/null || true
+fi
 
 echo
 echo "$PASSED OK, $FAILED ÉCHEC. Logs: $LOG_DIR"

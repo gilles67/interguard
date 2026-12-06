@@ -219,24 +219,34 @@ and it never goes under load); the flood runs on the other CPUs. For each step, 
 prints the flood's result, the hub's CPU (100% = one CPU) and how its counters moved, and
 checks that no carrier changed and no BGP or BFD session flapped on the 4 tunnels:
 
-- **a.** `invalid-mac1`, 200,000 initiations/s for 60 s: every message counted as invalid
-  `mac1`.
-- **b.** `valid-mac1`, 20,000/s for 60 s, from sources that answer the cookie replies:
-  the hub goes under load (>= 50 s), sends cookie replies, and its per-source rate limiter
-  refuses >= 80% of the flood; paris still pings lyon.
-- **c.** `valid-mac1` from spoofed addresses of the WAN subnet (raw socket), 20,000/s for
-  20 s, with the neighbour queue setting of `operations.md` applied (its sysctl file, from
-  the doc): cookie replies sent, nothing rate limited (spoofed sources never get the
-  cookies), no flap.
+- **a.** `invalid-mac1`, 200,000 initiations/s for 60 s: every message that reached the
+  hub is counted as invalid `mac1` (what the kernel dropped because the socket's receive
+  buffer was full, `RcvbufErrors` of `/proc/net/snmp`, is printed and left out).
+- **b.** `valid-mac1` for 60 s, from sources that answer the cookie replies, at a
+  **calibrated rate**. The hub is "under load" (wireguard-go's rule) only while its
+  handshake queue holds at least 128 initiations, and for 1 s after; only then does it
+  ask for cookies and apply its per-source rate limiter (20/s, burst 5). Whether a given
+  rate keeps it there depends on how fast the machine's 2 CPUs are, so run.sh first sends
+  10 s probes, doubling the rate from 20,000/s, until the hub is under load for at least
+  9 s of a probe. Then: under load >= 50 s of 60, cookie replies sent, and the rate limiter
+  refuses >= 80% of what the hub received **while under load** (received = sent - kernel
+  drops, times the share of the time under load; at most 62 sources x 20/s may pass); paris
+  still pings lyon. If the flood tool cannot send fast enough to load the hub, the step
+  fails and says the machine is too fast for the tool.
+- **c.** `valid-mac1` from spoofed addresses of the WAN subnet (raw socket), 20 s at the
+  calibrated rate, with the neighbour queue setting of `operations.md` applied (its sysctl
+  file, from the doc): the hub went under load, cookie replies sent, nothing rate limited
+  (spoofed sources never get the cookies), no flap.
 - **d.** Recipe 2 of `operations.md` (rate limit on initiations), loaded from the doc:
-  the kernel drops >= 95% of a 200,000/s flood (nft counters), the hub sees at most what
-  the limit lets through.
+  the kernel drops >= 95% of a 200,000/s flood (nft counters, against what the tool sent),
+  the hub sees at most what the limit lets through.
 - **e.** Recipe 1 (allowlist of the sites), loaded from the doc with the bench's site
   addresses: the kernel drops the whole flood, the hub sees nothing of it, the sites still
   get through.
 
-Typical results on a 16-CPU machine: (a) hub at 82% of one CPU, (b) 35%, under load
-58 s of 60, 1.1 million initiations rate limited, (c) 30%, (d) and (e) 0%.
+Typical results on a 16-CPU machine: calibrated at 20,000/s; (a) hub at 82% of one CPU,
+(b) 35%, under load 58 s of 60, 94% of what it received under load rate limited, (c) 30%,
+(d) and (e) 0%.
 
 A mesh failure usually shows in the paths: `ip -n paris route get 192.168.2.10 vrf
 vrf-core` says which tunnel carries paris -> lyon, and `ip netns exec paris vtysh -N paris
@@ -285,7 +295,17 @@ scenario:
 - `ip-state.txt`: links, addresses, routes and rules of every namespace at teardown;
 - `site1-wireguard-go.log`, `site2-wireguard-go.log`;
 - `NS-DAEMON.log` for each FRR daemon (`hub-bgpd.log`, `site1-bfdd.log`...), and
-  `NS-frr-start.log` for startup and config loading.
+  `NS-frr-start.log` for startup and config loading;
+- `check.log`: `interguard check` of the bench's hub configs. It warns that the key files
+  are outside `/etc/interguard/`: expected, the bench keeps its configs and keys in its
+  private `/run/igbench`, and cannot put them in `/etc/interguard` without real root.
+
+No private key is kept: the keys live in `/run/igbench`, which disappears with the bench,
+and `teardown.sh` checks that none of them (base64 or hex) is in the logs it keeps; if one
+is, the run fails. Under `sudo`, `run.sh` gives the logs to the user who ran it
+(`SUDO_UID`), so they can be read and uploaded as CI artifacts. `tests/hub-netns.sh` with
+`IG_TEST_LOGS` does the same check on its kept files, and blanks the `private_key` and
+`preshared_key` lines of the `get=1` replies it keeps.
 
 ### How the bench isolates itself
 
