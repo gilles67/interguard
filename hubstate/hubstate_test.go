@@ -63,6 +63,9 @@ func TestParse(t *testing.T) {
 	if h.Peers[0].Link != nil {
 		t.Errorf("peer without interface has a link: %+v", h.Peers[0].Link)
 	}
+	if p := h.Process; p == nil || *p != (Process{Goroutines: 57, HeapBytes: 3145728, OpenFDs: 14, ResidentBytes: 12582912}) {
+		t.Errorf("process: %+v", p)
+	}
 	want := Counters{InvalidMAC1: 1234, RateLimited: 56, CookieReplies: 78, UnknownPeer: 9, UnderLoad: 12345 * time.Millisecond}
 	if h.Counters == nil || *h.Counters != want {
 		t.Errorf("counters: %+v, want %+v", h.Counters, want)

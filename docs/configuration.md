@@ -396,6 +396,10 @@ interface keys (on a hub):
 | `invalid_mac1_packets` | Handshake messages dropped for an invalid `mac1`: not made with our public key (scans, garbage, a peer with a wrong key for the hub). |
 | `rate_limited_handshakes` | Handshake messages refused by the per-address rate limiter, which only runs under load. |
 | `cookie_replies_sent` | Cookie replies sent: under load, a handshake message without a valid `mac2` is answered with a cookie instead of being processed. |
+| `process_goroutines` | Goroutines of the hub's process (one process per hub). |
+| `process_heap_bytes` | Go heap in use, in bytes. It includes the packet buffers each peer interface reserves (up to 8 MiB per peer, mostly never touched), so it is far above the resident memory. |
+| `process_open_fds` | Open file descriptors of the process (left out without `/proc`). |
+| `process_resident_bytes` | Resident memory (RSS) of the process, in bytes (left out without `/proc`). |
 | `unknown_peer_handshakes` | Handshake initiations made for the hub's key (valid `mac1`) by a key that is not a peer of the hub: a site with a wrong key, a removed peer, or a probe. The key is not authenticated at that point. |
 | `under_load_seconds` | Total time spent under load, in seconds with 3 decimals. The hub is under load while its handshake queue is filling, and for 1 s after. |
 | `under_load` | `true` while under load now, else `false`. |

@@ -43,6 +43,7 @@ type Hub struct {
 	// WireGuard device answering on the same socket directory.
 	InterGuard bool
 	Counters   *Counters // nil: not reported (a hub before 0.2.0)
+	Process    *Process  // nil: not reported (a hub before 0.3.0)
 	Peers      []Peer    // sorted by interface name, then public key
 }
 
@@ -54,6 +55,14 @@ type Counters struct {
 	UnknownPeer   uint64        // handshake initiations from a key that is not a peer (0.3.0)
 	UnderLoad     time.Duration // total time under load
 	UnderLoadNow  bool
+}
+
+// Process is the resource use of the hub's process, now.
+type Process struct {
+	Goroutines    uint64
+	HeapBytes     uint64 // Go heap in use
+	OpenFDs       uint64 // 0: not reported
+	ResidentBytes uint64 // 0: not reported
 }
 
 // PeerCounters are the monitoring counters of a peer, since it was added.
@@ -108,6 +117,12 @@ func Parse(name string, r io.Reader) (*Hub, error) {
 			p.Link = &Link{}
 		}
 		return p.Link
+	}
+	process := func() *Process {
+		if h.Process == nil {
+			h.Process = &Process{}
+		}
+		return h.Process
 	}
 	counters := func() *Counters {
 		if h.Counters == nil {
@@ -189,6 +204,14 @@ func Parse(name string, r io.Reader) (*Hub, error) {
 				counters().CookieReplies = unsigned(value)
 			case "unknown_peer_handshakes":
 				counters().UnknownPeer = unsigned(value)
+			case "process_goroutines":
+				process().Goroutines = unsigned(value)
+			case "process_heap_bytes":
+				process().HeapBytes = unsigned(value)
+			case "process_open_fds":
+				process().OpenFDs = unsigned(value)
+			case "process_resident_bytes":
+				process().ResidentBytes = unsigned(value)
 			case "under_load_seconds":
 				secs, _ := strconv.ParseFloat(value, 64)
 				counters().UnderLoad = time.Duration(secs * float64(time.Second))

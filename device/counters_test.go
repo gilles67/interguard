@@ -10,10 +10,13 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gilles67/interguard/conn"
 	"github.com/gilles67/interguard/tun/tuntest"
 )
 
@@ -199,5 +202,47 @@ func TestCountersCarrierAndTimeouts(t *testing.T) {
 			t.Fatal("no handshake timeout counted")
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// TestProcessKeys: get=1 reports the process's goroutines, heap, open file
+// descriptors and resident memory, and they follow what the process does.
+func TestProcessKeys(t *testing.T) {
+	dev := NewDevice(nil, conn.NewDefaultBind(), testLogger("hub"))
+	defer dev.Close()
+	num := func(key string) uint64 {
+		t.Helper()
+		n, err := strconv.ParseUint(getKey(t, dev, "", key), 10, 64)
+		if err != nil || n == 0 {
+			t.Fatalf("%s=%q", key, getKey(t, dev, "", key))
+		}
+		return n
+	}
+	g0, fd0 := num("process_goroutines"), num("process_open_fds")
+	num("process_heap_bytes")
+	num("process_resident_bytes")
+
+	// Ten more goroutines and ten more files are seen.
+	stop := make(chan struct{})
+	for i := 0; i < 10; i++ {
+		go func() { <-stop }()
+	}
+	var files []*os.File
+	for i := 0; i < 10; i++ {
+		f, err := os.Open(os.DevNull)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, f)
+	}
+	if g := num("process_goroutines"); g < g0+10 {
+		t.Errorf("goroutines %d, want >= %d", g, g0+10)
+	}
+	if fd := num("process_open_fds"); fd < fd0+10 {
+		t.Errorf("open fds %d, want >= %d", fd, fd0+10)
+	}
+	close(stop)
+	for _, f := range files {
+		f.Close()
 	}
 }

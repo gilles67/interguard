@@ -26,6 +26,18 @@ interguard_hub_under_load_seconds_total{hub="wan1"} 12.345
 # HELP interguard_hub_under_load 1 while the hub is under load (cookies required for handshakes), else 0.
 # TYPE interguard_hub_under_load gauge
 interguard_hub_under_load{hub="wan1"} 0
+# HELP interguard_process_goroutines Goroutines of the hub's process.
+# TYPE interguard_process_goroutines gauge
+interguard_process_goroutines{hub="wan1"} 57
+# HELP interguard_process_heap_bytes Go heap in use by the hub's process, in bytes.
+# TYPE interguard_process_heap_bytes gauge
+interguard_process_heap_bytes{hub="wan1"} 3145728
+# HELP interguard_process_open_fds Open file descriptors of the hub's process.
+# TYPE interguard_process_open_fds gauge
+interguard_process_open_fds{hub="wan1"} 14
+# HELP interguard_process_resident_memory_bytes Resident memory of the hub's process, in bytes.
+# TYPE interguard_process_resident_memory_bytes gauge
+interguard_process_resident_memory_bytes{hub="wan1"} 12582912
 # HELP interguard_peer_receive_bytes_total Bytes received from the peer (UDP payload).
 # TYPE interguard_peer_receive_bytes_total counter
 interguard_peer_receive_bytes_total{hub="wan1",interface="",peer="0hiBD+5/b2bo+rXTT9i+zBJO43z9f+kps7/YxmICPW4="} 0

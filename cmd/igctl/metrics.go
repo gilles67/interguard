@@ -114,6 +114,22 @@ var metrics = []metric{
 		hub: func(h *hubstate.Hub) (float64, bool) {
 			return hubCounter(h, func(c *hubstate.Counters) float64 { return boolValue(c.UnderLoadNow) })
 		}},
+	{name: "interguard_process_goroutines", typ: "gauge", help: "Goroutines of the hub's process.",
+		hub: func(h *hubstate.Hub) (float64, bool) {
+			return processValue(h, func(p *hubstate.Process) uint64 { return p.Goroutines })
+		}},
+	{name: "interguard_process_heap_bytes", typ: "gauge", help: "Go heap in use by the hub's process, in bytes.",
+		hub: func(h *hubstate.Hub) (float64, bool) {
+			return processValue(h, func(p *hubstate.Process) uint64 { return p.HeapBytes })
+		}},
+	{name: "interguard_process_open_fds", typ: "gauge", help: "Open file descriptors of the hub's process.",
+		hub: func(h *hubstate.Hub) (float64, bool) {
+			return processValue(h, func(p *hubstate.Process) uint64 { return p.OpenFDs })
+		}},
+	{name: "interguard_process_resident_memory_bytes", typ: "gauge", help: "Resident memory of the hub's process, in bytes.",
+		hub: func(h *hubstate.Hub) (float64, bool) {
+			return processValue(h, func(p *hubstate.Process) uint64 { return p.ResidentBytes })
+		}},
 	{name: "interguard_peer_receive_bytes_total", typ: "counter", help: "Bytes received from the peer (UDP payload).",
 		peer: func(p *hubstate.Peer) (float64, bool) { return float64(p.RxBytes), true }},
 	{name: "interguard_peer_transmit_bytes_total", typ: "counter", help: "Bytes sent to the peer (UDP payload).",
@@ -157,6 +173,16 @@ func hubCounter(h *hubstate.Hub, f func(c *hubstate.Counters) float64) (float64,
 		return 0, false
 	}
 	return f(h.Counters), true
+}
+
+// processValue is a value of the hub's process, if reported (0.3.0 and
+// later; open fds and resident memory need /proc).
+func processValue(h *hubstate.Hub, f func(p *hubstate.Process) uint64) (float64, bool) {
+	if h.Process == nil {
+		return 0, false
+	}
+	v := f(h.Process)
+	return float64(v), v > 0
 }
 
 func carrierCounters(p *hubstate.Peer) hubstate.PeerCounters {

@@ -106,6 +106,7 @@ func (device *Device) ipcGetCounters(sendf func(format string, args ...any)) {
 	total, now := device.underLoadTime(time.Now())
 	sendf("under_load_seconds=%.3f", total.Seconds())
 	sendf("under_load=%t", now)
+	ipcGetProcess(sendf)
 }
 
 // ipcGetCounters appends the counters of a peer to a UAPI get reply. The

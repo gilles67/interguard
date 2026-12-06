@@ -698,6 +698,10 @@ when a peer is added; Prometheus' `rate()` and `increase()` handle the resets.
 | `interguard_hub_unknown_peer_handshakes_total` | counter | handshake initiations made for the hub's public key by a key that is not one of its peers: a site configured with a wrong key, a peer removed from the hub but not from the site, or a probe |
 | `interguard_hub_under_load_seconds_total` | counter | time spent under load, in seconds: the handshake queue was filling (a flood of handshake messages) |
 | `interguard_hub_under_load` | gauge | 1 while under load |
+| `interguard_process_goroutines` | gauge | goroutines of the hub's process |
+| `interguard_process_open_fds` | gauge | open file descriptors of the hub's process |
+| `interguard_process_resident_memory_bytes` | gauge | resident memory (RSS) of the hub's process: what it really uses |
+| `interguard_process_heap_bytes` | gauge | Go heap in use; includes the packet buffers reserved per peer interface (up to 8 MiB each, mostly never touched), so it is far above the RSS: watch the RSS for memory use |
 | `interguard_peer_receive_bytes_total` | counter | bytes received from the peer |
 | `interguard_peer_transmit_bytes_total` | counter | bytes sent to the peer |
 | `interguard_peer_last_handshake_timestamp_seconds` | gauge | Unix time of the last handshake, 0 if none yet |
