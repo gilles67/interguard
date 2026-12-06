@@ -66,7 +66,9 @@ All notable changes to InterGuard are listed here. The format follows
   attacker), or from spoofed sources; established tunnels keep their carrier, BGP and BFD
   sessions, and the hub's counters move as expected. The rate of the valid floods is
   calibrated on the machine (the hub must stay under load), and the checks count only
-  what the hub received, so that they hold on CI runners as on a workstation. The bench
+  what the hub received, so that they hold on CI runners as on a workstation. The flood
+  stops at its deadline even on a starved machine, and the check of recipe 2 uses the
+  flood's measured duration and each source's count. The bench
   logs belong to the user who ran `sudo`, and no private key may be in them.
 - Root tests in GitHub Actions on every push to `main`, on pull requests that touch the
   code, and every night: integration tests, `tests/hub-netns.sh`, the BGP bench (one job

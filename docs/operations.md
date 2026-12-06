@@ -930,6 +930,10 @@ table inet interguard_handshake_limit {
 }
 ```
 
+- What it guarantees: from each source address, at most 10 + 5 per second of sending
+  initiations reach the hub, whatever the flood's rate. Measured: 109 per source in 20 s
+  (62 sources, 200,000 initiations/s in all, 99.8% dropped), on Linux 7.0 with
+  nftables 1.0.9 and 1.1.3, with the machine idle and with every CPU saturated.
 - A site sends an initiation every 2 minutes (new session keys), and every 5 seconds while
   it gets no answer: 5 per second, with a burst of 10, leaves room for several sites behind
   one NAT address.

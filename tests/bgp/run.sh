@@ -747,8 +747,9 @@ flood_run() {
 	out=$("${FLOOD_CPU[@]}" ip netns exec attacker "$FLOOD" -target 100.64.1.1:51820 -hub-key "$HUB_PUB" -duration "${secs}s" "$@")
 	cpu=$(awk -v a="$t0" -v b="$(hub_ticks "$pid")" -v s="$(since "$s0")" -v hz="$(getconf CLK_TCK)" 'BEGIN { printf "%.0f", 100 * (b - a) / hz / s }')
 	FLOOD_SENT=$(json "j['sent']" <<<"$out")
+	FLOOD_ELAPSED=$(json "j['elapsed_seconds']" <<<"$out")
 	FLOOD_SECS=$secs
-	echo "  $what: flood $out ($(awk -v n="$FLOOD_SENT" -v s="$secs" 'BEGIN { printf "%.0f", n / s }')/s); hub wan1 CPU ${cpu}% (of one CPU, hub on CPUs $HUB_CPUS)"
+	echo "  $what: flood $out ($(awk -v n="$FLOOD_SENT" -v s="$FLOOD_ELAPSED" 'BEGIN { printf "%.0f/s over %.1f s", (s > 0 ? n / s : 0), s }')); hub wan1 CPU ${cpu}% (of one CPU, hub on CPUs $HUB_CPUS)"
 	for c in invalid_mac1_packets_total rate_limited_handshakes_total cookie_replies_sent_total under_load_seconds_total; do
 		printf -v "D_$c" '%s' "$(delta "${C0[$c]}" "$(hub_counter "$c")")"
 	done
@@ -809,6 +810,33 @@ nft_recipe() {
 	awk -v f="$1" 'index($0, "# /etc/nftables.d/" f) == 1 { p = 1 } p && /^```/ { exit } p' "$REPO_DIR/docs/operations.md" |
 		sed -e 's/203\.0\.113\.10, 198\.51\.100\.20/100.64.1.11, 100.64.1.12/'
 }
+# passed_per_source: what recipe 2 let through from each source during the
+# flood (the bench's bench_passed_v4 set): sources, total, min, median, max.
+# Sets PASSED_MAX and PASSED_TOTAL.
+passed_per_source() {
+	local out
+	out=$(in_ns hub nft -j list set inet interguard_handshake_limit bench_passed_v4 | python3 -I -c '
+import json, sys
+counts = []
+for item in json.load(sys.stdin)["nftables"]:
+    for e in item.get("set", {}).get("elem", []):
+        # {"elem": {"val": ADDR, "counter": {...}}}, or a bare ADDR without counter
+        e = e.get("elem", e) if isinstance(e, dict) else {}
+        c = e.get("counter")
+        for st in e.get("stmt", []):
+            c = st.get("counter", c)
+        if c is not None:
+            counts.append(c["packets"])
+counts.sort()
+if not counts:
+    print("0 0 0 0 0")
+else:
+    print(len(counts), sum(counts), counts[0], counts[len(counts) // 2], counts[-1])
+')
+	read -r n PASSED_TOTAL min median PASSED_MAX <<<"$out"
+	echo "  let through by the recipe: $PASSED_TOTAL from $n sources; per source min $min, median $median, max $PASSED_MAX"
+}
+
 nft_dropped() { # nft_dropped TABLE: packets dropped by the table's rules
 	in_ns hub nft list table inet "$1" | awk '/counter packets/ { for (i = 1; i <= NF; i++) if ($i == "packets") s += $(i + 1) } END { print s + 0 }'
 }
@@ -886,12 +914,28 @@ run_flood() {
 	echo "d. recipe 2 of operations.md, rate limit on initiations: 200,000/s for 20 s (what the tool sends)"
 	nft_recipe interguard-handshake-limit.nft >"$STATE/limit.nft"
 	check "the recipe loads (nft -f)" in_ns hub nft -f "$STATE/limit.nft"
+	echo "  kernel $(uname -r), $(nft --version)"
+	# The bench only (not the recipe): count, per source, the initiations the
+	# recipe lets through, in a set after its drop rule.
+	in_ns hub nft add set inet interguard_handshake_limit bench_passed_v4 \
+		'{ type ipv4_addr; flags dynamic; size 65536; }'
+	in_ns hub nft add rule inet interguard_handshake_limit prerouting iifname '"eth-w1"' udp dport 51820 \
+		@th,64,32 0x01000000 add @bench_passed_v4 '{ ip saddr counter }'
 	flood_run "with the rate limit" 20 -mode invalid-mac1 -sources "$FLOOD_SOURCES" -rate 200000
-	# 62 sources x (5/s x 20 s + burst 10), with some margin.
-	limit_max=$((62 * (5 * 22 + 10)))
+	passed_per_source
+	# What recipe 2 guarantees (operations.md): per source, at most its burst
+	# plus its rate times the time the source sends: 10 + 5/s x T, T the
+	# flood's real duration (elapsed_seconds of the tool, first to last
+	# message), plus 1 s for what the kernel still had queued at the end.
+	# (The tool stops at its deadline: the flood that once ran ~50 s on a
+	# starved runner, against a bound computed for 20 s, cannot recur.)
+	per_source_max=$(awk -v t="$FLOOD_ELAPSED" 'BEGIN { printf "%d", 10 + 5 * (t + 1) }')
+	limit_max=$((62 * per_source_max))
 	check "the kernel dropped the flood (nft counters >= 95% of it)" \
 		awk -v d="$(nft_dropped interguard_handshake_limit)" -v s="$FLOOD_SENT" 'BEGIN { exit !(s > 0 && d >= 0.95 * s) }'
-	check "the hub saw at most what the limit lets through ($limit_max)" \
+	check "each source got at most burst + rate x duration through (max $PASSED_MAX <= $per_source_max)" \
+		test "$PASSED_MAX" -le "$per_source_max"
+	check "the hub saw at most what the limit lets through ($D_invalid_mac1_packets_total <= $limit_max)" \
 		awk -v d="$D_invalid_mac1_packets_total" -v m="$limit_max" 'BEGIN { exit !(d <= m) }'
 	in_ns hub nft delete table inet interguard_handshake_limit
 

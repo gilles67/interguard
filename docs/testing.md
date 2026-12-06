@@ -239,7 +239,12 @@ checks that no carrier changed and no BGP or BFD session flapped on the 4 tunnel
   (spoofed sources never get the cookies), no flap.
 - **d.** Recipe 2 of `operations.md` (rate limit on initiations), loaded from the doc:
   the kernel drops >= 95% of a 200,000/s flood (nft counters, against what the tool sent),
-  the hub sees at most what the limit lets through.
+  and no source gets more through than the recipe guarantees: burst + rate x the flood's
+  real duration (10 + 5/s x T, T measured by the tool, plus 1 s for what the kernel still
+  had queued), checked per source (a bench-only set after the recipe's rule counts what
+  each source got through; min, median and max are printed) and for the hub's total.
+  The flood tool stops at its deadline even when the machine starves it: it used to
+  catch up in one long burst, which made a 20 s flood last up to ~50 s on a busy runner.
 - **e.** Recipe 1 (allowlist of the sites), loaded from the doc with the bench's site
   addresses: the kernel drops the whole flood, the hub sees nothing of it, the sites still
   get through.

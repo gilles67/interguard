@@ -67,6 +67,9 @@ type stats struct {
 	CookieReplies uint64 `json:"cookie_replies"`
 	CookiesUsed   uint64 `json:"cookies_used"`
 	SendErrors    uint64 `json:"send_errors"`
+	// Seconds from the first message to the last: the flood stops at its
+	// deadline, but a starved machine may send less, never longer.
+	Elapsed float64 `json:"elapsed_seconds"`
 }
 
 var st struct{ sent, replies, used, errors atomic.Uint64 }
@@ -295,6 +298,8 @@ func main() {
 	tick := time.NewTicker(time.Millisecond)
 	defer tick.Stop()
 	last := start
+	var first, final time.Time
+sending:
 	for now := range tick.C {
 		if now.After(end) {
 			break
@@ -302,6 +307,12 @@ func main() {
 		due += float64(*rate) * now.Sub(last).Seconds()
 		last = now
 		for ; due >= 1; due-- {
+			// A starved process catches up in one burst: stop at the
+			// deadline all the same, so that the flood never lasts longer
+			// than -duration (the bench's bounds depend on it).
+			if next%256 == 0 && time.Now().After(end) {
+				break sending
+			}
 			var err error
 			if sp != nil {
 				initiation(msg, &k, valid, nil)
@@ -316,10 +327,18 @@ func main() {
 				st.errors.Add(1)
 			} else {
 				st.sent.Add(1)
+				final = time.Now()
+				if first.IsZero() {
+					first = final
+				}
+			}
+			if sp != nil {
+				next++ // counts messages for the deadline check
 			}
 		}
 	}
 	time.Sleep(200 * time.Millisecond) // the last cookie replies
-	out, _ := json.Marshal(stats{Sent: st.sent.Load(), CookieReplies: st.replies.Load(), CookiesUsed: st.used.Load(), SendErrors: st.errors.Load()})
+	out, _ := json.Marshal(stats{Sent: st.sent.Load(), CookieReplies: st.replies.Load(), CookiesUsed: st.used.Load(),
+		SendErrors: st.errors.Load(), Elapsed: final.Sub(first).Seconds()})
 	fmt.Println(string(out))
 }
