@@ -240,6 +240,13 @@ if in_sh 'ip link add vrf-w type vrf table 103 && ip link set vrf-w up && ip vrf
 else
 	echo "  SKIP     ip vrf exec under the unit (this container may not load cgroup BPF programs)"
 fi
+if [[ -n $aa_since ]]; then
+	# Only the hubs carry the interguard label: every process labelled interguard
+	# is named interguard (the label attaches to /usr/bin/interguard only), and
+	# there is at least one.
+	check "only the hubs carry the interguard AppArmor label" in_sh 'for p in /proc/[0-9]*; do l=$(cat $p/attr/current 2>/dev/null) || continue; case $l in interguard*) n=$((n+1)); c=$(cat $p/comm); [ "$c" = interguard ] || { echo "${p#/proc/} ($c) is labelled $l"; bad=1; };; esac; done; [ ${n:-0} -gt 0 ] && [ -z "${bad:-}" ]'
+	echo "  info     the container's init runs as: $(in_sh 'cat /proc/1/attr/current' 2>&1)"
+fi
 check "no system call refused (no SIGSYS, no seccomp audit line)" in_sh \
 	'! journalctl --no-pager -u "interguard*" | grep -Ei "SIGSYS|status=31|bad system call|seccomp"'
 # One unit at a time: is-active with several succeeds if any is active.

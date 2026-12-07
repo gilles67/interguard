@@ -48,11 +48,14 @@ profile interguard /usr/bin/interguard flags=(attach_disconnected,complain) {
   # The Go runtime signals its own threads (preemption); interguard reload
   # sends SIGHUP to the hub.
   signal (send, receive) peer=interguard,
-  # Stop (term, int, kill) and reload (hup), from any sender: systemd,
-  # unconfined on a host but carrying the label of its runtime in a container
-  # (crun on Ubuntu 24.04), or an administrator's kill. Who may send them is
-  # the sender's profile's business, and root's only.
-  signal (receive) set=(term, kill, hup, int),
+  # Lifecycle signals, from any sender: stop (term, int, kill; systemd sends
+  # cont right after term), reload (hup), an operator's stop/cont, and
+  # usr1/usr2 (not handled: they end the hub, as kill would). Senders are
+  # systemd, unconfined on a host but labelled by its runtime in a container
+  # (crun on Ubuntu 24.04), and administrators. Receiving grants the sender
+  # nothing; refusing breaks stopping the hub. Who may send is decided by the
+  # sender's own profile and by Unix permissions (root only).
+  signal (receive) set=(term, int, hup, kill, cont, stop, usr1, usr2),
 
   # --- programs -----------------------------------------------------------------
   # Its own re-exec when going to the background (without --foreground).

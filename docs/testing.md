@@ -516,7 +516,7 @@ any `apparmor="DENIED"` line of the profile in the kernel log. The integration t
 test`) do not run `/usr/bin/interguard`, so the profile does not apply to them.
 
 Every binary the root tests run is built static, as releases are: `make build` (`TAGS=`
-for the bench build, `BINDIR=` for the output directory) sets `CGO_ENABLED=0`. A binary
+for the bench build, `OUT=` for the output directory) sets `CGO_ENABLED=0`. A binary
 built with cgo loads libc, which the profile rightly refuses; `enforce.sh load` refuses
 such a binary (it has a `PT_INTERP` header) with a message saying so, rather than letting
 the tests fail on denials of `ld.so.cache`.
@@ -526,8 +526,12 @@ runner and runs three hubs under it: two with a session between them (overlay VR
 one with `WAN_VRF` (`ip vrf exec` under the unit). It checks start, the session and a
 ping through it, `interguard status`, `systemctl reload` and `interguard reload`,
 `igctl show`, `interguard check`, an interface deleted by hand and restored, and a stop by
-`SIGTERM`. The unit runs the hub in its own mount namespace: this is where the profile's
-`attach_disconnected` flag matters. The package test runs the same unit in a container,
+`SIGTERM`, and that only the hubs carry the `interguard` AppArmor label (the package
+test checks the same in its container). The unit runs the hub in its own mount
+namespace: this is where the profile's `attach_disconnected` flag matters.
+
+`enforce.sh check` fails with "the profile was never loaded in this job" when `load`
+did not run (an earlier step failed), rather than reporting nothing. The package test runs the same unit in a container,
 where the profile can only be loaded when the container is privileged.
 
 When a root test fails, its job keeps the logs as an artifact: `netns-logs` (hub, peers,

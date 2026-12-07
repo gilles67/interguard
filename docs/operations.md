@@ -858,9 +858,10 @@ What it allows, and nothing else:
   sockets, and TCP for DNS answers too large for UDP;
 - running `/usr/bin/interguard` itself (its re-exec when it goes to the background), and
   no other program, and no shared library: the released binaries are static;
-- receiving the stop and reload signals (`TERM`, `INT`, `KILL`, `HUP`) from any sender:
-  systemd is unconfined on a host, but in a container it carries the label of its runtime
-  (`crun` on Ubuntu 24.04).
+- receiving the lifecycle signals (`TERM`, `INT`, `KILL`, `CONT`, `STOP`, `HUP`, `USR1`,
+  `USR2`) from any sender: systemd (which sends `CONT` right after `TERM`) is unconfined
+  on a host, but in a container it carries the label of its runtime (`crun` on Ubuntu
+  24.04).
 
 It never loads a kernel module: the kernel's attempt to load one named after an
 interface that is gone (an ioctl on a deleted peer interface, before the hub restores it)

@@ -158,6 +158,10 @@ check "interguard status shows the WAN VRF" sh -c 'interguard status igsw | grep
 check "igctl show igsw" sh -c 'igctl show igsw | grep -qx "  interface: sw-b"'
 check "systemctl reload interguard@igsw" systemctl reload interguard@igsw
 
+# Only the hubs carry the interguard label: every process labelled interguard
+# is named interguard (the label attaches to /usr/bin/interguard only), and
+# there is at least one.
+check "only the hubs carry the interguard AppArmor label" sh -c 'for p in /proc/[0-9]*; do l=$(cat $p/attr/current 2>/dev/null) || continue; case $l in interguard*) n=$((n+1)); c=$(cat $p/comm); [ "$c" = interguard ] || { echo "${p#/proc/} ($c) is labelled $l"; bad=1; };; esac; done; [ ${n:-0} -gt 0 ] && [ -z "${bad:-}" ]'
 check "no system call refused (no SIGSYS, no seccomp audit line)" \
 	sh -c '! journalctl --no-pager -u "interguard@igs*" | grep -Ei "SIGSYS|status=31|bad system call|seccomp"'
 # One unit at a time: is-active with several succeeds if any is active.

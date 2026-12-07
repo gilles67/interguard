@@ -32,15 +32,15 @@ All notable changes to InterGuard are listed here. The format follows
   hubs' cgroups and what the Go runtime needs, `CAP_NET_ADMIN` and `CAP_NET_BIND_SERVICE`,
   and no program but `interguard` itself: key files must therefore be under
   `/etc/interguard/`. It never loads a kernel module and loads no shared library (the
-  released binaries are static). Stop and reload signals are accepted from any sender
-  (a container's systemd carries its runtime's label). Sockets created in another mount
+  released binaries are static). Lifecycle signals (stop, reload, `CONT` after `TERM`) are
+  accepted from any sender (a container's systemd carries its runtime's label). Sockets created in another mount
   namespace (systemd's sandbox, `ip netns exec`) are reached (`attach_disconnected`). The
   root tests run the hub confined in enforce mode, by the BGP bench, the namespace test
   and hubs under the real systemd unit (`tests/apparmor/systemd.sh`), and fail on any
   denial. See `docs/operations.md`, "AppArmor". `interguard status` no longer reads other
   processes' environment (only the bench's test build does, and only of interguard
   processes).
-- `make build TAGS=... BINDIR=...`: the bench build, static like releases.
+- `make build TAGS=... OUT=...`: the bench build, static like releases.
 
 - **The hub restores its interfaces after outside changes** (netlink events): an
   interface deleted by hand is created again (the WireGuard session is kept), removed or
