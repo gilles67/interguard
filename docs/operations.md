@@ -857,7 +857,16 @@ What it allows, and nothing else:
 - the capabilities `CAP_NET_ADMIN` and `CAP_NET_BIND_SERVICE`; UDP, netlink and UNIX
   sockets, and TCP for DNS answers too large for UDP;
 - running `/usr/bin/interguard` itself (its re-exec when it goes to the background), and
-  no other program.
+  no other program, and no shared library: the released binaries are static;
+- receiving the stop and reload signals (`TERM`, `INT`, `KILL`, `HUP`) from any sender:
+  systemd is unconfined on a host, but in a container it carries the label of its runtime
+  (`crun` on Ubuntu 24.04).
+
+It never loads a kernel module: the kernel's attempt to load one named after an
+interface that is gone (an ioctl on a deleted peer interface, before the hub restores it)
+is refused without a log line. Sockets and files created in another mount namespace (the
+unit's sandbox, `ip netns exec`) are named from the root (`attach_disconnected`), so
+`interguard status` and `reload` reach a hub run by systemd.
 
 So a compromised hub can neither read other keys or configs nor start a shell. The
 profile does not limit what `CAP_NET_ADMIN` allows through netlink.

@@ -21,6 +21,13 @@ profile interguard /usr/bin/interguard flags=(attach_disconnected,complain) {
   capability net_admin,
   # A ListenPort below 1024.
   capability net_bind_service,
+  # Never loads a module. An ioctl naming an interface that is gone (a peer
+  # interface deleted by hand, before the hub restores it) makes the kernel
+  # try to load a module of that name (dev_load), if the caller has
+  # sys_module: refused, and not logged, since the ioctl fails with ENODEV
+  # either way. (Under the systemd unit the capability is not even in the
+  # bounding set.)
+  deny capability sys_module,
 
   # --- network --------------------------------------------------------------
   # The WireGuard UDP sockets, and the AF_INET socket of the TUN ioctls.
@@ -41,8 +48,11 @@ profile interguard /usr/bin/interguard flags=(attach_disconnected,complain) {
   # The Go runtime signals its own threads (preemption); interguard reload
   # sends SIGHUP to the hub.
   signal (send, receive) peer=interguard,
-  # systemd stops (SIGTERM) and kills the hub.
-  signal (receive) set=(term, kill, hup, int) peer=unconfined,
+  # Stop (term, int, kill) and reload (hup), from any sender: systemd,
+  # unconfined on a host but carrying the label of its runtime in a container
+  # (crun on Ubuntu 24.04), or an administrator's kill. Who may send them is
+  # the sender's profile's business, and root's only.
+  signal (receive) set=(term, kill, hup, int),
 
   # --- programs -----------------------------------------------------------------
   # Its own re-exec when going to the background (without --foreground).
