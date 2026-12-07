@@ -120,6 +120,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0 # tags: make build names the version as releases do
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -172,7 +173,7 @@ jobs:
       # build) as /usr/bin/interguard.
       - name: AppArmor profile, enforce mode
         run: |
-          make build TAGS=interguard_bench BINDIR="$RUNNER_TEMP"
+          make build TAGS=interguard_bench OUT="$RUNNER_TEMP"
           sudo tests/apparmor/enforce.sh load "$RUNNER_TEMP/interguard" bench
       - name: BGP bench (${{ matrix.scenario }})
         run: sudo env "PATH=$PATH" "HOME=$HOME" INTERGUARD=/usr/bin/interguard IGCTL="$RUNNER_TEMP/igctl" tests/bgp/run.sh --scenario "$SCENARIO"

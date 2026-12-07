@@ -223,7 +223,7 @@ igctl=${3:-}
 if [[ -z $interguard || -z $igctl ]]; then
 	echo "Building interguard and igctl..."
 	# Static, as releases (make build): what the AppArmor profile allows.
-	make -s -C "$repo" build BINDIR="$tmp"
+	make -s -C "$repo" build OUT="$tmp"
 	interguard=${interguard:-$tmp/interguard}
 	igctl=${igctl:-$tmp/igctl}
 fi

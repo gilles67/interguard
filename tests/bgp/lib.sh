@@ -58,7 +58,7 @@ build_binaries() {
 		# and the exporter's socket be bound to a VRF without it
 		# (cmd/igctl/bindtodevice_bench.go). Inert unless
 		# INTERGUARD_BENCH_BIND_DEVICE is set.
-		make -s -C "$REPO_DIR" build TAGS=interguard_bench BINDIR="$BIN_DIR"
+		make -s -C "$REPO_DIR" build TAGS=interguard_bench OUT="$BIN_DIR"
 		INTERGUARD=${INTERGUARD:-$BIN_DIR/interguard}
 		IGCTL=${IGCTL:-$BIN_DIR/igctl}
 	fi

@@ -164,7 +164,7 @@ Landed so far:
   (`tests/apparmor/enforce.sh`, test paths in the local include only; it refuses a
   dynamically linked binary) and fail on any denial: `hub-netns.sh`, the BGP bench, and
   hubs under the real unit on the runner (`tests/apparmor/systemd.sh`, job `systemd`).
-  Binaries the tests run are built with `make build [TAGS=interguard_bench] [BINDIR=]`
+  Binaries the tests run are built with `make build [TAGS=interguard_bench] [OUT=]`
   (static). Other processes' `environ` is read only by bench builds, of interguard
   processes only (`hubstate/vrf_bench.go`).
 - Flood test (0.3.0): `tests/flood/` (build tag `interguard_bench`, never shipped; `make

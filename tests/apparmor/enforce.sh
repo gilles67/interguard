@@ -82,6 +82,11 @@ load)
 	date '+%Y-%m-%d %H:%M:%S' >"$STAMP"
 	;;
 check)
+	[[ -f $STAMP ]] || {
+		echo "The profile was never loaded in this job (an earlier step failed):" >&2
+		echo "nothing to check, and nothing was tested confined." >&2
+		exit 1
+	}
 	since=$(cat "$STAMP")
 	denials=$(journalctl -k --no-pager --since "$since" 2>/dev/null | grep 'apparmor="DENIED"' | grep 'profile="interguard' || true)
 	if [[ -n $denials ]]; then
