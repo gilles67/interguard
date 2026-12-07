@@ -50,24 +50,21 @@ require_bench() {
 # INTERGUARD, IGCTL and WIREGUARD_GO already point to binaries.
 build_binaries() {
 	mkdir -p "$BIN_DIR"
-	if [[ -z ${INTERGUARD:-} ]]; then
-		echo "Building interguard..."
-		# interguard_bench: lets the multiwan scenario stand in for ip vrf exec
-		# without root (see conn/bindtodevice_bench.go). Inert unless
+	if [[ -z ${INTERGUARD:-} || -z ${IGCTL:-} ]]; then
+		echo "Building interguard and igctl..."
+		# make build: static, as releases (the AppArmor profile refuses a
+		# binary that loads libc). interguard_bench lets the multiwan scenario
+		# stand in for ip vrf exec without root (conn/bindtodevice_bench.go),
+		# and the exporter's socket be bound to a VRF without it
+		# (cmd/igctl/bindtodevice_bench.go). Inert unless
 		# INTERGUARD_BENCH_BIND_DEVICE is set.
-		(cd "$REPO_DIR" && go build -tags interguard_bench -o "$BIN_DIR/interguard" .)
-		INTERGUARD=$BIN_DIR/interguard
-	fi
-	if [[ -z ${IGCTL:-} ]]; then
-		echo "Building igctl..."
-		# interguard_bench: the exporter's socket can be bound to a VRF
-		# without ip vrf exec (cmd/igctl/bindtodevice_bench.go).
-		(cd "$REPO_DIR" && go build -tags interguard_bench -o "$BIN_DIR/igctl" ./cmd/igctl)
-		IGCTL=$BIN_DIR/igctl
+		make -s -C "$REPO_DIR" build TAGS=interguard_bench BINDIR="$BIN_DIR"
+		INTERGUARD=${INTERGUARD:-$BIN_DIR/interguard}
+		IGCTL=${IGCTL:-$BIN_DIR/igctl}
 	fi
 	if [[ -z ${FLOOD:-} ]]; then
 		echo "Building flood..."
-		(cd "$REPO_DIR" && go build -tags interguard_bench -o "$BIN_DIR/flood" ./tests/flood)
+		(cd "$REPO_DIR" && CGO_ENABLED=0 go build -tags interguard_bench -o "$BIN_DIR/flood" ./tests/flood)
 		FLOOD=$BIN_DIR/flood
 	fi
 	if [[ -z ${WIREGUARD_GO:-} ]]; then
@@ -76,7 +73,7 @@ build_binaries() {
 			local src
 			src=$(mktemp -d)
 			git -C "$REPO_DIR" archive upstream/master | tar -x -C "$src"
-			(cd "$src" && go build -o "$BIN_DIR/wireguard-go" .)
+			(cd "$src" && CGO_ENABLED=0 go build -o "$BIN_DIR/wireguard-go" .)
 			rm -rf "$src"
 		fi
 		WIREGUARD_GO=$BIN_DIR/wireguard-go

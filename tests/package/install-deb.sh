@@ -242,7 +242,8 @@ else
 fi
 check "no system call refused (no SIGSYS, no seccomp audit line)" in_sh \
 	'! journalctl --no-pager -u "interguard*" | grep -Ei "SIGSYS|status=31|bad system call|seccomp"'
-check "both hubs still active" in_ct systemctl is-active interguard@ha interguard@hb
+# One unit at a time: is-active with several succeeds if any is active.
+check "both hubs still active" in_sh 'systemctl is-active --quiet interguard@ha && systemctl is-active --quiet interguard@hb'
 in_ct systemctl stop interguard@ha interguard@hb
 if [[ -n $aa_since ]]; then
 	if journalctl -k --no-pager -n 1 >/dev/null 2>&1; then

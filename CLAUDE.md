@@ -161,8 +161,12 @@ Landed so far:
   (`postinstall.sh` loads it when AppArmor is enabled, `postremove.sh` unloads it; local
   include for site rules). Every rule commented with what needs it; a new file or
   capability the hub needs must be added there. Root tests load it in enforce mode
-  (`tests/apparmor/enforce.sh`, test paths in the local include only) and fail on any
-  denial. Other processes' `environ` is read only by bench builds (`hubstate/vrf_bench.go`).
+  (`tests/apparmor/enforce.sh`, test paths in the local include only; it refuses a
+  dynamically linked binary) and fail on any denial: `hub-netns.sh`, the BGP bench, and
+  hubs under the real unit on the runner (`tests/apparmor/systemd.sh`, job `systemd`).
+  Binaries the tests run are built with `make build [TAGS=interguard_bench] [BINDIR=]`
+  (static). Other processes' `environ` is read only by bench builds, of interguard
+  processes only (`hubstate/vrf_bench.go`).
 - Flood test (0.3.0): `tests/flood/` (build tag `interguard_bench`, never shipped; `make
   lint` vets that tag too), scenario `flood` of the BGP bench (`run_flood`), which loads the
   nftables recipes and the neighbour queue sysctl of `docs/operations.md`, "Protecting the

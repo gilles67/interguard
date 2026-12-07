@@ -504,16 +504,31 @@ GitHub Actions, in `.github/workflows/`:
 | `security.yml` | every night, and by hand | govulncheck, and 30 minutes of fuzzing per target |
 | `codeql.yml` | every push to `main`, every pull request, every Monday | CodeQL code scanning |
 | `release.yml` | a `v*` tag is pushed | the release build, published as a **draft** GitHub Release (see below) |
-| `tests.yml` ("Root tests") | every push to `main` and every pull request that touch Go code, `tests/`, `contrib/`, `examples/` or the workflows; every night; by hand (Actions > Root tests > Run workflow, with a choice of bench scenario) | as root, in parallel jobs: integration tests, `tests/hub-netns.sh`, the BGP bench (one job per scenario, with the real `ip vrf exec`), and the package install test (hardened units, exposure scores, `ip vrf exec` under the unit in a privileged container); `hub-netns.sh` and the bench run the hub confined by the AppArmor profile in **enforce** mode, and fail on any denial |
+| `tests.yml` ("Root tests") | every push to `main` and every pull request that touch Go code, `tests/`, `contrib/`, `examples/` or the workflows; every night; by hand (Actions > Root tests > Run workflow, with a choice of bench scenario) | as root, in parallel jobs: integration tests, `tests/hub-netns.sh`, the BGP bench (one job per scenario, with the real `ip vrf exec`), and the package install test (hardened units, exposure scores, `ip vrf exec` under the unit in a privileged container); hubs under the real systemd unit on the runner (`tests/apparmor/systemd.sh`); `hub-netns.sh`, the bench and the systemd test run the hub confined by the AppArmor profile in **enforce** mode, and fail on any denial |
 
-AppArmor in the root tests: `tests/apparmor/enforce.sh load BINARY hub-netns|bench`
+AppArmor in the root tests: `tests/apparmor/enforce.sh load BINARY hub-netns|bench|systemd`
 installs the binary under test as `/usr/bin/interguard` (the profile attaches by path) and
 loads `contrib/apparmor/usr.bin.interguard` in enforce mode, with the test's own paths
 (configs, keys and logs under `/tmp/tmp.*` or `/run/igbench`, and for the bench build its
-reading of other processes' environment) in the profile's local include: the shipped rules
-stay as they are. `enforce.sh check` then fails on any `apparmor="DENIED"` line of the
-profile in the kernel log. The integration tests (`go test`) do not run
-`/usr/bin/interguard`, so the profile does not apply to them.
+reading of the environment of other interguard processes) in the profile's local include:
+the shipped rules stay as they are; `systemd` adds none. `enforce.sh check` then fails on
+any `apparmor="DENIED"` line of the profile in the kernel log. The integration tests (`go
+test`) do not run `/usr/bin/interguard`, so the profile does not apply to them.
+
+Every binary the root tests run is built static, as releases are: `make build` (`TAGS=`
+for the bench build, `BINDIR=` for the output directory) sets `CGO_ENABLED=0`. A binary
+built with cgo loads libc, which the profile rightly refuses; `enforce.sh load` refuses
+such a binary (it has a `PT_INTERP` header) with a message saying so, rather than letting
+the tests fail on denials of `ld.so.cache`.
+
+`tests/apparmor/systemd.sh IGCTL` (job `systemd`) installs `interguard@.service` on the
+runner and runs three hubs under it: two with a session between them (overlay VRFs), and
+one with `WAN_VRF` (`ip vrf exec` under the unit). It checks start, the session and a
+ping through it, `interguard status`, `systemctl reload` and `interguard reload`,
+`igctl show`, `interguard check`, an interface deleted by hand and restored, and a stop by
+`SIGTERM`. The unit runs the hub in its own mount namespace: this is where the profile's
+`attach_disconnected` flag matters. The package test runs the same unit in a container,
+where the profile can only be loaded when the container is privileged.
 
 When a root test fails, its job keeps the logs as an artifact: `netns-logs` (hub, peers,
 exporter, the namespaces' `ip` state), `bgp-logs-SCENARIO` (FRR, hubs, sites,

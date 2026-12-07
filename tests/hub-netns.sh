@@ -220,21 +220,18 @@ mkdir -p -m 755 /run/netns /run/wireguard
 interguard=${1:-}
 wggo=${2:-}
 igctl=${3:-}
-if [[ -z $interguard ]]; then
-	echo "Building interguard..."
-	(cd "$repo" && go build -o "$tmp/interguard" .)
-	interguard=$tmp/interguard
-fi
-if [[ -z $igctl ]]; then
-	echo "Building igctl..."
-	(cd "$repo" && go build -o "$tmp/igctl" ./cmd/igctl)
-	igctl=$tmp/igctl
+if [[ -z $interguard || -z $igctl ]]; then
+	echo "Building interguard and igctl..."
+	# Static, as releases (make build): what the AppArmor profile allows.
+	make -s -C "$repo" build BINDIR="$tmp"
+	interguard=${interguard:-$tmp/interguard}
+	igctl=${igctl:-$tmp/igctl}
 fi
 if [[ -z $wggo ]]; then
 	echo "Building upstream wireguard-go..."
 	mkdir "$tmp/upstream"
 	git -C "$repo" archive upstream/master | tar -x -C "$tmp/upstream"
-	(cd "$tmp/upstream" && go build -o "$tmp/wireguard-go" .)
+	(cd "$tmp/upstream" && CGO_ENABLED=0 go build -o "$tmp/wireguard-go" .)
 	wggo=$tmp/wireguard-go
 fi
 

@@ -1,6 +1,7 @@
 # InterGuard Makefile.
 #
 #   make              build ./interguard and ./igctl for this machine (static)
+#   make build TAGS=interguard_bench BINDIR=DIR   the same for the BGP bench
 #   make test         unit tests
 #   make lint         gofmt, go vet, staticcheck, #nosec comments
 #   make vulncheck    govulncheck: known vulnerabilities in reachable code
@@ -48,17 +49,22 @@ DATE := $(shell TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%
 
 # Static binary: no cgo, so no dependency on the C library. -trimpath and
 # -s -w make it smaller and independent of the build directory.
+# Every binary the tests run is built the same way (make build TAGS=...
+# BINDIR=...): the AppArmor profile refuses a binary that loads libc.
 export CGO_ENABLED := 0
 LDFLAGS := -s -w -X main.Version=$(VERSION) -X main.Commit=$(COMMIT) -X main.Date=$(DATE)
-GOBUILD := $(GO) build -trimpath -ldflags "$(LDFLAGS)"
+# Build tags (TAGS=interguard_bench for the BGP bench) and output directory.
+TAGS ?=
+BINDIR ?= .
+GOBUILD := $(GO) build -trimpath -tags "$(TAGS)" -ldflags "$(LDFLAGS)"
 
 DIST_PLATFORMS := linux/amd64 linux/arm64
 
 all: build
 
 build:
-	$(GOBUILD) -o interguard .
-	$(GOBUILD) -o igctl ./cmd/igctl
+	$(GOBUILD) -o $(BINDIR)/interguard .
+	$(GOBUILD) -o $(BINDIR)/igctl ./cmd/igctl
 
 test:
 	$(GO) test ./...

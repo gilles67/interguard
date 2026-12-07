@@ -53,7 +53,7 @@ in_ct() { "$ENGINE" exec "$NAME" "$@"; }
 in_sh() { "$ENGINE" exec "$NAME" sh -c "$1"; }
 
 # Keys, made here: the old version has no igctl.
-(cd "$REPO_DIR" && go build -o "$KEYS/igctl" ./cmd/igctl)
+(cd "$REPO_DIR" && CGO_ENABLED=0 go build -o "$KEYS/igctl" ./cmd/igctl)
 (umask 077 && "$KEYS/igctl" genkey >"$KEYS/hub.key")
 site_pub=$("$KEYS/igctl" genkey | "$KEYS/igctl" pubkey)
 
