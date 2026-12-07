@@ -35,6 +35,10 @@ jobs:
       - name: Unit tests
         run: go test ./...
 
+      # Code of the BGP bench only (build tag interguard_bench, never shipped).
+      - name: Unit tests of bench-only code
+        run: go test -tags interguard_bench ./hubstate
+
       - name: Unit tests with the race detector
         run: go test -race ./...
 
