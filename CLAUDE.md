@@ -167,6 +167,13 @@ Landed so far:
   Binaries the tests run are built with `make build [TAGS=interguard_bench] [OUT=]`
   (static). Other processes' `environ` is read only by bench builds, of interguard
   processes only (`hubstate/vrf_bench.go`).
+- Scale and soak tests (0.3.0): `tests/scale.sh`, `tests/soak.sh`, both on
+  `tests/longrun/lib.sh` (own mount namespace, results directory, `summary.txt` per
+  criterion, tarball, INCOMPLETE on SIGINT/SIGTERM, `--check-only`); peers are
+  `tests/scalepeers` (build tag `interguard_bench`: N wireguard-go devices in one process).
+  Long runs: `tests/LONGRUN.md`. The hub reports goroutines, heap, fds and RSS through
+  `get=1` (`device/process.go`). Known: RSS grows towards the heap in use (8 MiB per peer
+  of reserved packet buffers) as interfaces are recreated (`docs/testing.md`, "Results").
 - Flood test (0.3.0): `tests/flood/` (build tag `interguard_bench`, never shipped; `make
   lint` vets that tag too), scenario `flood` of the BGP bench (`run_flood`), which loads the
   nftables recipes and the neighbour queue sysctl of `docs/operations.md`, "Protecting the

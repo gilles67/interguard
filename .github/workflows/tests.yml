@@ -1,6 +1,6 @@
 # Tests that need root: kernel integration tests, the namespace test, hubs
 # under the systemd unit, the BGP/BFD bench with FRR (real `ip vrf exec`),
-# and the .deb install test (hardened units, systemd-analyze security). The
+# the scale test (and, nightly, the soak test), and the .deb install test (hardened units, systemd-analyze security). The
 # hubs run confined by the AppArmor profile in enforce mode, and any denial
 # fails the job. See docs/testing.md.
 #
@@ -193,6 +193,58 @@ jobs:
           name: bgp-logs-${{ matrix.scenario }}
           path: /tmp/interguard-bgp-logs
           retention-days: 14
+
+  # One hub with 50 peers: start, reloads, stop, resources, latency (about
+  # 1 min). The netlink overflow that needs 200 peers to show is covered by
+  # TestNetlinkOverflowKeepsTUN (integration job).
+  scale:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # tags: the version in the results
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Scale test, 50 peers
+        run: sudo env "PATH=$PATH" "HOME=$HOME" tests/scale.sh --peers 50 --out "$RUNNER_TEMP/scale"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: scale
+          path: ${{ runner.temp }}/scale.tar.gz
+          retention-days: 14
+
+  # 15 minutes of disturbances (about 20 min with the warm-up and the
+  # settling), nightly and by hand only.
+  soak:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install nftables
+        run: sudo apt-get update && sudo apt-get install -y nftables
+      - name: Soak test, 15 minutes
+        run: sudo env "PATH=$PATH" "HOME=$HOME" tests/soak.sh --duration 15m --out "$RUNNER_TEMP/soak"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: soak
+          path: ${{ runner.temp }}/soak.tar.gz
+          retention-days: 30
 
   package-install:
     runs-on: ubuntu-24.04

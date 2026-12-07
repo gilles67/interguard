@@ -42,3 +42,5 @@ go.work.sum
 
 # Claude
 /prompts/
+# Results of tests/scale.sh and tests/soak.sh (tests/LONGRUN.md)
+/longrun-results/

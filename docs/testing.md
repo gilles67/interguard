@@ -9,6 +9,7 @@ InterGuard has several levels of tests, from the cheapest to the most complete.
 | Kernel integration (TUN, netlink, carrier, restores after outside changes) | `unshare -Urn go test -tags integration ./hub ./tun ./conn` | Go, user namespaces |
 | Tunnels in network namespaces (incl. live reload, `igctl peer`, the metrics exporter, interfaces deleted or set down by hand, a VRF deleted or created late) | `tests/hub-netns.sh` | Go, wg, user namespaces, socat or python3 (UAPI socket), curl or python3 (exporter); nft optional (anti-spoofing recipe); the host-name endpoint checks run only as a normal user (they need the script's own mount namespace) |
 | BGP bench with FRR | `tests/bgp/run.sh` | Go, wg, FRR, user namespaces |
+| Scale (one hub, 200 peers) and soak (10 peers, 72 h) | `tests/scale.sh`, `tests/soak.sh` ([below](#scale-and-soak-tests), `tests/LONGRUN.md`) | Go, make, ip, ping, nft, python3, user namespaces |
 | Lint | `make lint` | Go, staticcheck |
 | Package install and upgrade | `make package && tests/package/install-deb.sh`, `tests/package/upgrade-deb.sh OLD.deb` | goreleaser, podman or docker |
 
@@ -344,6 +345,118 @@ tests/bgp/teardown.sh
 - A check fails: look at the logs listed above, or rerun with `--shell` and inspect with
   `vtysh` and `interguard status`.
 
+## Scale and soak tests
+
+Two scripts that run long or need resources, for a machine of your own; short versions
+run in CI (`tests.yml`: the scale test with 50 peers on every push, the soak test for 15
+minutes every night). How to run them for days, follow them and send the results back:
+[`tests/LONGRUN.md`](../tests/LONGRUN.md).
+
+Both run the hub in a namespace `hub` and its peers in a namespace `sites`, one veth
+between them, everything in the script's own mount namespace (nothing is left behind,
+even if it is killed). The peers are `tests/scalepeers`: wireguard-go devices (the device
+package, upstream behaviour: one interface, AllowedIPs) run by one process, each with its
+own key, UDP port and an in-memory TUN, and answering pings. 200 wireguard-go processes
+would need 200 TUNs and routes on the sites' side, whose cost would mix with the hub's;
+one process keeps the peers cheap, so what is measured is the hub.
+
+Each run writes `longrun-results/<script>-<UTC date-time>/` (or `--out DIR`) and packs it
+as `DIR.tar.gz`: `summary.txt` gives the verdict (PASS, FAIL, or INCOMPLETE if stopped by
+SIGINT or SIGTERM, with what was measured so far) per criterion, with the measured value
+and the threshold, then the machine (`uname -a`, OS, CPU, memory, Go, `interguard
+version`), the command and the times. `--check-only` checks the machine (root or user
+namespaces, tools, kernel modules, free memory) and exits.
+
+The hub reports its own resource use through `get=1` (`igctl metrics`:
+`interguard_process_goroutines`, `_heap_bytes`, `_open_fds`, `_resident_memory_bytes`);
+the scripts read RSS from `/proc/PID/status`. The Go heap in use counts the packet
+buffers each peer interface reserves (a batch of 128 buffers of 64 KiB, about 8 MiB per
+peer), far above the RSS: they become resident only as they are used (see the soak
+results below).
+
+### Scale test
+
+`tests/scale.sh [--peers 200]`, about 1 minute with 200 peers (half of it the build):
+
+1. start: time until the N interfaces exist, and until their N carriers are up;
+2. at rest, 10 s later: RSS, Go heap, goroutines and open fds, total and per peer;
+3. ping through one peer (20 pings), all peers idle, then with every peer sending 10 echo
+   requests/s to the next one through the hub;
+4. reload with one peer changed (its MTU), then with 10% of the peers changed;
+5. stop: time until every interface is gone.
+
+It fails if a step takes longer than its limit (30 s + N/5 for the interfaces, 60 s + N/5
+for the carriers, 20 s + N/10 for a reload or the stop: they catch hangs, not slowness),
+a carrier goes down during the reloads, a ping gets no answer, or the hub logs an error.
+
+### Soak test
+
+`tests/soak.sh [--duration 72h]`: a hub with 10 peers, traffic between them through the hub
+all the time (10 echo requests/s per peer), and on a schedule: rekeys every 2 minutes (on
+their own), a reload every 3 minutes alternating two configs (the MTU of two peers), a
+peer flapping every 4 minutes (its packets dropped by nftables for its dead timeout + 5 s),
+a temporary peer added with `igctl peer add` every 5 minutes and removed 30 s later, and a
+peer interface deleted by hand every 7 minutes (the hub restores it). It takes the
+duration plus about 5 minutes: build, 150 s of warm-up before the first sample (sessions
+up, traffic flowing), and 60 s without disturbance at the end. `--events` runs only some
+of the disturbances (`reload,flap,peer,delete`, or `none`).
+
+Every minute, a row of `soak.csv`: UTC time, seconds, RSS (KiB), Go heap in use (bytes),
+goroutines, open fds, carrier changes, handshakes (changes of each peer's last handshake
+time), unexpected error lines in the hub's log. `progress.txt` repeats the latest row.
+
+Pass criteria, after the 60 s without disturbance:
+
+| Criterion | Threshold |
+| --- | --- |
+| no unexpected error line in the hub's log | 0 (the TUN read and write errors of an interface deleted by hand are expected) |
+| goroutines back to their level at the first sample | at most 5% + 10 above |
+| open fds back to their level at the first sample | at most 5 above |
+| no upward trend of RSS | median of the last tenth of the samples at most 20% + 4 MiB above the median of the first tenth (3 samples at least each) |
+| no upward trend of the Go heap | the same |
+| traffic still flows | bytes received in the last 5 s |
+
+### Results
+
+Measured on a 12th Gen Intel Core i5-12600H, 16 CPUs, 31 GiB, Debian 13,
+kernel 7.0.14-31-pve, Go 1.27.4, as a normal user (user namespaces), InterGuard
+v0.2.1-35 (prompt 09's tree).
+
+Scale test:
+
+| Peers | Interfaces | Carriers up | RSS at rest | Go heap in use | Goroutines | Open fds | Ping idle | Ping, traffic on all | Reload 1 peer | Reload 10% | Stop | Verdict |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 50 | 0.11 s | 0.11 s | 37.2 MiB (763 KiB/peer) | 526 MiB | 442 (8.8/peer) | 220 (4.4/peer) | 0.331 ms | 0.319 ms (500 req/s) | 0.06 s | 0.05 s | 0.53 s | PASS |
+| 200 | 0.32 s | 0.43 s | 218.6 MiB (1119 KiB/peer) | 2149 MiB | 1492 (7.5/peer) | 820 (4.1/peer) | 0.286 ms | 0.274 ms (2000 req/s) | 0.06 s | 0.05 s | 2.22 s | PASS |
+
+The peers' process used 45.5 MiB (50 peers) and 152.8 MiB (200 peers).
+
+Soak test (RSS and heap: median of the first and of the last tenth of the samples):
+
+| Run | Disturbances | Goroutines | Open fds | RSS | Go heap | Errors | Verdict |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 15 min (as in CI) | all (5 reloads, 4 flaps, 2 deletes, 3 temporary peers); 17 samples, 90 handshakes, 22 carrier changes | 162 → 162 | 58 → 58 | 19.7 → 37.0 MiB (limit 27.6) | 122.1 → 129.8 MiB | 0 | FAIL (RSS) |
+| 45 min | all (15 reloads, 11 flaps, 6 deletes, 9 temporary peers; with `GODEBUG=scavtrace=1`) | 162 → 162 | 58 → 58 | 20.2 → 45.8 MiB (limit 28.3) | 122.6 → 130.4 MiB | 0 | FAIL (RSS) |
+| 45 min | none (traffic only) | 162 → 162 | 58 → 58 | 20.2 → 24.9 MiB (limit 28.2) | 122.4 → 122.8 MiB | 0 | PASS |
+| 45 min | reloads and flaps only (15, 11) | 162 → 162 | 58 → 58 | 20.2 → 25.5 MiB (limit 28.3) | 122.6 → 122.4 MiB | 0 | PASS |
+| 45 min | interfaces deleted and temporary peers only (6, 9) | 162 → 162 | 58 → 58 | 20.3 → 44.0 MiB (limit 28.4) | 122.4 → 130.6 MiB | 0 | FAIL (RSS) |
+| 72 h | all | | | | | | (maintainer's run) |
+
+What the soak shows: goroutines, file descriptors and the Go heap come back to their
+level, but **RSS grows each time a peer interface is created again** (deleted by hand and
+restored, or a peer added): 15 new interfaces in 45 min added about 25 MiB, and in a run
+that created one every 12 s, RSS went from 19 to 53 MiB in the first 60 and from 53 to
+62 MiB in the next 90 (heap in use 135 to 148 MiB all along): the growth slows down as it
+nears the heap in use. Each new
+interface's reader takes a batch of 128 packet buffers of 64 KiB; buffers allocated in
+memory the Go runtime reuses are zeroed, which makes all their pages resident, where fresh
+ones only had the pages that packets touched. The heap in use does not grow (no buffer is
+lost) and creating and closing 600 TUNs alone (a one-off measurement in a test program)
+leaves RSS flat: RSS tends towards the heap
+in use, about 8 MiB per peer, and nothing is leaked beyond it; but a hub whose interfaces
+are recreated often ends up with that resident. The criterion stays as it is: this growth
+is real, and the soak test reports it.
+
 ## Lint
 
 `make lint` checks that every file is formatted with `gofmt`, then runs `go vet` and
@@ -504,7 +617,7 @@ GitHub Actions, in `.github/workflows/`:
 | `security.yml` | every night, and by hand | govulncheck, and 30 minutes of fuzzing per target |
 | `codeql.yml` | every push to `main`, every pull request, every Monday | CodeQL code scanning |
 | `release.yml` | a `v*` tag is pushed | the release build, published as a **draft** GitHub Release (see below) |
-| `tests.yml` ("Root tests") | every push to `main` and every pull request that touch Go code, `tests/`, `contrib/`, `examples/` or the workflows; every night; by hand (Actions > Root tests > Run workflow, with a choice of bench scenario) | as root, in parallel jobs: integration tests, `tests/hub-netns.sh`, the BGP bench (one job per scenario, with the real `ip vrf exec`), and the package install test (hardened units, exposure scores, `ip vrf exec` under the unit in a privileged container); hubs under the real systemd unit on the runner (`tests/apparmor/systemd.sh`); `hub-netns.sh`, the bench and the systemd test run the hub confined by the AppArmor profile in **enforce** mode, and fail on any denial |
+| `tests.yml` ("Root tests") | every push to `main` and every pull request that touch Go code, `tests/`, `contrib/`, `examples/` or the workflows; every night; by hand (Actions > Root tests > Run workflow, with a choice of bench scenario) | as root, in parallel jobs: integration tests, `tests/hub-netns.sh`, the BGP bench (one job per scenario, with the real `ip vrf exec`), and the package install test (hardened units, exposure scores, `ip vrf exec` under the unit in a privileged container); hubs under the real systemd unit on the runner (`tests/apparmor/systemd.sh`), the scale test with 50 peers, and every night only the soak test for 15 minutes (their tarballs are kept as artifacts); `hub-netns.sh`, the bench and the systemd test run the hub confined by the AppArmor profile in **enforce** mode, and fail on any denial |
 
 AppArmor in the root tests: `tests/apparmor/enforce.sh load BINARY hub-netns|bench|systemd`
 installs the binary under test as `/usr/bin/interguard` (the profile attaches by path) and

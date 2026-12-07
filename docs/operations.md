@@ -701,7 +701,7 @@ when a peer is added; Prometheus' `rate()` and `increase()` handle the resets.
 | `interguard_process_goroutines` | gauge | goroutines of the hub's process |
 | `interguard_process_open_fds` | gauge | open file descriptors of the hub's process |
 | `interguard_process_resident_memory_bytes` | gauge | resident memory (RSS) of the hub's process: what it really uses |
-| `interguard_process_heap_bytes` | gauge | Go heap in use; includes the packet buffers reserved per peer interface (up to 8 MiB each, mostly never touched), so it is far above the RSS: watch the RSS for memory use |
+| `interguard_process_heap_bytes` | gauge | Go heap in use; includes the packet buffers reserved per peer interface (up to 8 MiB each, mostly never touched), so it is far above the RSS: watch the RSS for memory use. The RSS grows towards it as peer interfaces are created again (restores, peers added), up to about 8 MiB per peer ([soak test results](testing.md#results)) |
 | `interguard_peer_receive_bytes_total` | counter | bytes received from the peer |
 | `interguard_peer_transmit_bytes_total` | counter | bytes sent to the peer |
 | `interguard_peer_last_handshake_timestamp_seconds` | gauge | Unix time of the last handshake, 0 if none yet |

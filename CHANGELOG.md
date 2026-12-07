@@ -96,6 +96,27 @@ All notable changes to InterGuard are listed here. The format follows
   every night), CodeQL, and Dependabot for Go modules and actions. `make vulncheck`,
   `make gosec`, `make fuzz` run them locally (docs/testing.md, "Security checks").
 
+- **The hub reports its own resource use**: `get=1` keys `process_goroutines`,
+  `process_heap_bytes`, `process_open_fds` and `process_resident_bytes`, exported by
+  `igctl metrics` and the exporter as `interguard_process_goroutines`,
+  `interguard_process_heap_bytes`, `interguard_process_open_fds` and
+  `interguard_process_resident_memory_bytes`. The heap in use counts the packet buffers
+  each peer interface reserves, mostly never touched: watch the resident memory.
+- **Scale and soak tests**: `tests/scale.sh` (one hub, 200 peers by default: start,
+  reloads, stop, resources, latency) and `tests/soak.sh` (10 peers for 72 h by default,
+  with rekeys, flaps, reloads, interfaces deleted by hand and temporary peers), each with
+  a `summary.txt` of PASS/FAIL per criterion, a tarball of everything needed to judge the
+  run, `--check-only`, and `tests/LONGRUN.md` to run them for days. CI runs the scale test
+  with 50 peers on every push, and the soak test for 15 minutes every night.
+
+### Fixed
+
+- **With many peers, some of them stopped sending** after the hub started (seen with 200
+  peers): every peer interface listens to the link events of the namespace, and the burst
+  of a start overflowed their netlink sockets; the overflow was taken as a read error of
+  the interface, which stopped the peer's sender for good. The overflow is now ignored
+  (only events were lost).
+
 ### Changed
 
 - **Keys must be in canonical base64**, as `wg` and `igctl` print them: 44 characters.
