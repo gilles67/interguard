@@ -71,5 +71,9 @@ func residentBytes() (uint64, bool) {
 	if err != nil {
 		return 0, false
 	}
-	return pages * uint64(os.Getpagesize()), true
+	pageSize := os.Getpagesize()
+	if pageSize <= 0 {
+		return 0, false
+	}
+	return pages * uint64(pageSize), true
 }
